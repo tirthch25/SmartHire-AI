@@ -13,24 +13,6 @@
       "entrypoint": "Dockerfile.vercel"
     }
   },
-  "daemons": {
-    "celery": {
-      "root": "backend/",
-      "entrypoint": "Dockerfile.vercel",
-      "command": [
-        "celery",
-        "-A",
-        "app.workers.celery_app",
-        "worker",
-        "--loglevel=info",
-        "--concurrency=2",
-        "--queues=resume,ats,ai,export,default"
-      ],
-      "instances": {
-        "iad1": 1
-      }
-    }
-  },
   "rewrites": [
     { "source": "/api/(.*)", "destination": { "service": "backend" } },
     { "source": "/(.*)", "destination": { "service": "frontend" } }

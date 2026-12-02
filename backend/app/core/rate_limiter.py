@@ -13,20 +13,24 @@ from app.core.config import settings
 # ── Limiter Instance ──────────────────────────────────────────────────────────
 # key_func: use client IP address as the rate limit key.
 # storage_uri: Redis backend so limits are shared across all API workers.
-# Falls back to in-memory storage if Redis is unavailable at import time,
-# so the app starts cleanly even when Redis is unreachable (rate limits become
-# per-process instead of distributed — acceptable for degraded mode).
+# in_memory_fallback_enabled + swallow_errors ensure that if Redis becomes
+# unreachable (connection/DNS/TLS errors occur lazily on first request, not at
+# __init__ time), SlowAPI degrades cleanly to per-process in-memory rate limits
+# instead of crashing requests with ConnectionError / AttributeError.
 try:
     limiter = Limiter(
         key_func=get_remote_address,
         storage_uri=settings.REDIS_URL,
         default_limits=[settings.RATE_LIMIT_DEFAULT],
+        in_memory_fallback_enabled=True,
+        swallow_errors=True,
     )
 except Exception:  # noqa: BLE001
     limiter = Limiter(
         key_func=get_remote_address,
         storage_uri="memory://",
         default_limits=[settings.RATE_LIMIT_DEFAULT],
+        swallow_errors=True,
     )
 
 # ── Exported Limit Decorators ─────────────────────────────────────────────────
