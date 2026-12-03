@@ -174,7 +174,7 @@ BLOB_READ_WRITE_TOKEN=       # REQUIRED: private Vercel Blob store token
 
 # ── AI / ML ──────────────────────────────────────────────────
 GEMINI_API_KEY=              # REQUIRED: from Google AI Studio
-GEMINI_MODEL=gemini-2.0-flash
+GEMINI_MODEL=gemini-2.5-flash
 SENTENCE_TRANSFORMER_MODEL=all-MiniLM-L6-v2
 
 

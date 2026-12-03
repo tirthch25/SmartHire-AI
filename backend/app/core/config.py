@@ -99,7 +99,7 @@ class Settings(BaseSettings):
 
     # ── AI / ML ───────────────────────────────────────────────
     GEMINI_API_KEY: str = ""
-    GEMINI_MODEL: str = "gemini-2.0-flash"
+    GEMINI_MODEL: str = "gemini-2.5-flash"
     SENTENCE_TRANSFORMER_MODEL: str = "all-MiniLM-L6-v2"
 
     # ── File Upload ───────────────────────────────────────────
