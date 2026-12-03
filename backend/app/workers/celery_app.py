@@ -9,6 +9,8 @@ Configures Celery with:
 - Retry policies
 """
 
+import ssl
+
 from celery import Celery
 
 from app.core.config import settings
@@ -21,8 +23,17 @@ celery_app = Celery(
     include=["app.workers.tasks"],
 )
 
+# Celery requires explicit SSL cert settings when using rediss:// (e.g. Upstash).
+_ssl_conf: dict = {}
+if settings.CELERY_BROKER_URL.startswith("rediss://"):
+    _ssl_conf["broker_use_ssl"] = {"ssl_cert_reqs": ssl.CERT_REQUIRED}
+if settings.CELERY_RESULT_BACKEND.startswith("rediss://"):
+    _ssl_conf["redis_backend_use_ssl"] = {"ssl_cert_reqs": ssl.CERT_REQUIRED}
+
 # ── Configuration ─────────────────────────────────────────────────────────────
 celery_app.conf.update(
+    **_ssl_conf,
+    broker_connection_retry_on_startup=True,
     # Serialization
     task_serializer="json",
     result_serializer="json",
