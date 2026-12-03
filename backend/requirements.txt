@@ -13,6 +13,7 @@ psycopg2-binary==2.9.10
 # ── Caching / Broker ─────────────────────────────────────────
 redis==5.2.1
 celery==5.4.0
+kombu==5.4.2
 
 # ── Authentication ───────────────────────────────────────────
 python-jose[cryptography]==3.3.0
