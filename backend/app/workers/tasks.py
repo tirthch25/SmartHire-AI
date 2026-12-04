@@ -23,14 +23,12 @@ from typing import Optional
 
 import structlog
 from celery import Task
-from celery.utils.log import get_task_logger
 from sqlalchemy import select
 from sqlalchemy.orm import sessionmaker
 
 from app.workers.celery_app import celery_app
 
-logger = get_task_logger(__name__)
-structlog_logger = structlog.get_logger(__name__)
+logger = structlog.get_logger(__name__)
 
 
 # ── Synchronous DB engine for Celery (module-level, reused across tasks) ─────
