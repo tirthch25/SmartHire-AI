@@ -15,8 +15,8 @@
   <img src="https://img.shields.io/badge/Python-3.11-3776AB?style=flat&logo=python&logoColor=white"/>
   <img src="https://img.shields.io/badge/Next.js-16-000000?style=flat&logo=nextdotjs&logoColor=white"/>
   <img src="https://img.shields.io/badge/React-19-61DAFB?style=flat&logo=react&logoColor=black"/>
-  <img src="https://img.shields.io/badge/FastAPI-0.111-009688?style=flat&logo=fastapi&logoColor=white"/>
-  <img src="https://img.shields.io/badge/Gemini-2.0_Flash-4285F4?style=flat&logo=google&logoColor=white"/>
+  <img src="https://img.shields.io/badge/FastAPI-0.115-009688?style=flat&logo=fastapi&logoColor=white"/>
+  <img src="https://img.shields.io/badge/Gemini-2.5_Flash-4285F4?style=flat&logo=google&logoColor=white"/>
   <img src="https://img.shields.io/badge/Docker-Ready-2496ED?style=flat&logo=docker&logoColor=white"/>
   <img src="https://img.shields.io/badge/License-MIT-F59E0B?style=flat"/>
 </p>
@@ -80,7 +80,7 @@ Most resumes are **rejected by ATS bots before a human ever sees them**. SmartHi
 5-component weighted engine analyzing keyword density, formatting, section completeness, skills overlap, and semantic experience relevance. Get a score out of 100 with actionable fixes.
 
 ### 🧠 AI Resume Parsing
-Google Gemini 2.0 Flash extracts structured entities — name, email, phone, skills, work experience, education — from any PDF resume automatically.
+Google Gemini 2.5 Flash extracts structured entities — name, email, phone, skills, work experience, education — from any PDF resume automatically.
 
 ### 🎯 Semantic Job Matching
 Multi-dimensional matching using `SentenceTransformers` + Supabase `pgvector` embeddings for experience similarity, plus direct and fuzzy skills overlap scoring.
@@ -166,7 +166,7 @@ Track your ATS score trends over time, see component-level averages, monitor imp
         │
   ┌─────┴──────────────────────────────┐
   │  pdfplumber  ─────► text extraction│
-  │  Gemini 2.0  ─────► entity parsing │
+  │  Gemini 2.5  ─────► entity parsing │
   │  MiniLM-L6   ─────► embedding gen  │
   │  Supabase pgvector ─► vector storage │
   └─────────────────────────────────────┘
@@ -224,7 +224,7 @@ Score Bands:
 ![Vercel Blob](https://img.shields.io/badge/Vercel_Blob-000000?style=for-the-badge&logo=vercel&logoColor=white)
 
 ### AI / ML
-![Google Gemini](https://img.shields.io/badge/Gemini_2.0_Flash-4285F4?style=for-the-badge&logo=google&logoColor=white)
+![Google Gemini](https://img.shields.io/badge/Gemini_2.5_Flash-4285F4?style=for-the-badge&logo=google&logoColor=white)
 ![HuggingFace](https://img.shields.io/badge/SentenceTransformers-FFD21E?style=for-the-badge&logo=huggingface&logoColor=black)
 ![pgvector](https://img.shields.io/badge/pgvector-Supabase-3FCF8E?style=for-the-badge&logo=supabase)
 
@@ -251,13 +251,14 @@ SmartHire-AI/
 │
 ├── 🐍 backend/
 │   ├── app/
-│   │   ├── api/v1/               # 6 REST routers
+│   │   ├── api/v1/               # 7 REST routers
 │   │   │   ├── auth.py           # Register / Login / Refresh
 │   │   │   ├── resume.py         # Upload / List / Delete
 │   │   │   ├── ats.py            # Analyze / Score
 │   │   │   ├── job.py            # Create / Match / Skill-Gap
 │   │   │   ├── interview.py      # Generate questions
-│   │   │   └── cover_letter.py   # Generate / Export PDF
+│   │   │   ├── cover_letter.py   # Generate / Export PDF
+│   │   │   └── dashboard.py      # Stats / Analytics / Activity
 │   │   ├── core/                 # Config, DB, Redis, Blob, Security
 │   │   ├── models/               # SQLAlchemy ORM (6 models)
 │   │   ├── schemas/              # Pydantic schemas (6 modules)
@@ -273,8 +274,10 @@ SmartHire-AI/
 │   │   │   ├── pdf_export_service.py
 │   │   │   └── analytics_service.py
 │   │   └── workers/              # Celery app + 5 async tasks
-│   ├── alembic/                  # DB migrations
+│   ├── alembic/                  # DB migrations (001–006)
+│   ├── tests/                    # CI smoke & config tests
 │   ├── Dockerfile
+│   ├── Dockerfile.vercel
 │   └── requirements.txt
 │
 ├── ⚛️  frontend/                  # Next.js 16 + React 19 + TypeScript
@@ -299,7 +302,7 @@ SmartHire-AI/
 ├── 📚 docs/                      # Architecture, API, DB Schema, Deployment, Setup Guide
 ├── 🔧 .github/workflows/         # CI + database migration and Vercel deployment
 ├── 🐳 docker-compose.yml
-├── 🐳 docker-compose.prod.yml
+├── ▲ vercel.json                 # Vercel Services (frontend, backend, Celery daemon)
 ├── frontend/.env.example         # safe Next.js client configuration template
 ├── .env.example                  # safe backend/local development template
 └── pytest.ini
@@ -522,16 +525,16 @@ Create a Supabase project, use its Session Pooler connection URL as `DATABASE_UR
 2. Connect the private store to the project. Vercel's Python SDK uses project OIDC credentials; configure `BLOB_READ_WRITE_TOKEN` for local or external environments.
 3. Authenticated API routes check the user's JWT and ownership before streaming each private file.
 
-### 🔑 Required GitHub Secrets
+### 🔑 Required GitHub Secrets & Vercel Env Vars
 
-| Secret | Used by |
-|---|---|
-| `SECRET_KEY` | Backend JWT signing |
-| `DATABASE_URL` | Supabase PostgreSQL Session Pooler URL |
-| `GEMINI_API_KEY` | AI features (Vercel environment) |
-| `BLOB_READ_WRITE_TOKEN` | Vercel Blob (Vercel environment) |
-| `REDIS_URL`, `CELERY_BROKER_URL`, `CELERY_RESULT_BACKEND` | Managed Redis (Vercel environment) |
-| `VERCEL_TOKEN`, `VERCEL_ORG_ID`, `VERCEL_PROJECT_ID` | Full project deployment workflow |
+| Secret / Variable | Where | Used by |
+|---|---|---|
+| `DATABASE_URL` | GitHub Secrets + Vercel | Supabase PostgreSQL Session Pooler URL (Alembic & API) |
+| `VERCEL_TOKEN`, `VERCEL_ORG_ID`, `VERCEL_PROJECT_ID` | GitHub Secrets | Automated Vercel production deployment workflow |
+| `GEMINI_API_KEY` | GitHub Secrets + Vercel | AI features & CI backend test environment |
+| `BLOB_READ_WRITE_TOKEN` | GitHub Secrets + Vercel | Private Vercel Blob storage & CI backend test environment |
+| `SECRET_KEY` | Vercel Env Vars | Backend JWT signing (min 32 characters) |
+| `REDIS_URL`, `CELERY_BROKER_URL`, `CELERY_RESULT_BACKEND` | Vercel Env Vars | Managed Redis (e.g. Upstash TLS on DB `0` with `ssl_cert_reqs=CERT_REQUIRED`) |
 
 ---
 
