@@ -17,8 +17,11 @@ from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from jose import JWTError, jwt
 from passlib.context import CryptContext
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
+from app.core.database import get_db
 
 logger = structlog.get_logger(__name__)
 
@@ -149,3 +152,53 @@ async def get_current_user_id(
     token = credentials.credentials
     payload = decode_token(token, expected_type="access")
     return payload["sub"]
+
+
+def is_user_admin(user) -> bool:
+    """Return True if the user has the admin role or matches ADMIN_EMAILS."""
+    if getattr(user, "role", "user") == "admin":
+        return True
+    email = (getattr(user, "email", "") or "").strip().lower()
+    return bool(email and email in settings.admin_email_set)
+
+
+def get_effective_role(user) -> str:
+    """Resolve effective role ('admin' or 'user') including ADMIN_EMAILS allowlist."""
+    return "admin" if is_user_admin(user) else "user"
+
+
+async def require_admin(
+    user_id: str = Depends(get_current_user_id),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    FastAPI dependency — ensure the authenticated user exists, is active,
+    and holds admin privileges. Returns the User ORM instance.
+    """
+    from app.models.user import User
+
+    try:
+        uid = UUID(user_id)
+    except ValueError:
+        uid = user_id
+
+    result = await db.execute(select(User).where(User.id == uid))
+    user = result.scalar_one_or_none()
+
+    if not user:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Could not validate credentials",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    if not user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Account is inactive",
+        )
+    if not is_user_admin(user):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Admin access required",
+        )
+    return user

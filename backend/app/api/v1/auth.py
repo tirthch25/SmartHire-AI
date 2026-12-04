@@ -28,6 +28,7 @@ from app.core.security import (
     create_refresh_token,
     decode_token,
     get_current_user_id,
+    get_effective_role,
     hash_password,
     verify_password,
 )
@@ -94,17 +95,21 @@ async def register(
             detail="An account with this email already exists",
         )
 
+    initial_role = "admin" if body.email.strip().lower() in settings.admin_email_set else "user"
     user = User(
         email=body.email,
         full_name=body.full_name,
         hashed_password=hash_password(body.password),
+        role=initial_role,
     )
     db.add(user)
     await db.flush()
     await db.refresh(user)
 
-    logger.info("User registered", user_id=str(user.id), email=user.email)
-    return UserResponse.model_validate(user)
+    logger.info("User registered", user_id=str(user.id), email=user.email, role=initial_role)
+    resp = UserResponse.model_validate(user)
+    resp.role = get_effective_role(user)
+    return resp
 
 
 @router.post(
@@ -226,7 +231,9 @@ async def get_me(
 ) -> UserResponse:
     """Return the authenticated user's profile."""
     user = await _get_user_by_id(db, user_id)
-    return UserResponse.model_validate(user)
+    resp = UserResponse.model_validate(user)
+    resp.role = get_effective_role(user)
+    return resp
 
 
 @router.put(
@@ -265,4 +272,6 @@ async def update_me(
     await db.refresh(user)
 
     logger.info("User profile updated", user_id=user_id)
-    return UserResponse.model_validate(user)
+    resp = UserResponse.model_validate(user)
+    resp.role = get_effective_role(user)
+    return resp

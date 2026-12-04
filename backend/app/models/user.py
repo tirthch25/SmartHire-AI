@@ -45,6 +45,13 @@ class User(Base):
         nullable=False,
         comment="Soft-delete / suspension flag",
     )
+    role: Mapped[str] = mapped_column(
+        String(20),
+        default="user",
+        server_default="user",
+        nullable=False,
+        comment="Access role: user | admin",
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         server_default=func.now(),

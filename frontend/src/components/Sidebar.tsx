@@ -4,9 +4,9 @@
  * SmartHire AI — Sidebar Navigation Component
  */
 import Link from "next/link";
-import { usePathname } from "next/navigation";
-import { logout } from "@/lib/auth";
-import { useRouter } from "next/navigation";
+import { useEffect, useState } from "react";
+import { usePathname, useRouter } from "next/navigation";
+import { getMe, logout } from "@/lib/auth";
 
 const NAV_ITEMS = [
   { href: "/dashboard",     label: "Dashboard",        icon: "⊞" },
@@ -20,6 +20,25 @@ const NAV_ITEMS = [
 export default function Sidebar() {
   const pathname = usePathname();
   const router = useRouter();
+  const [isAdmin, setIsAdmin] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    getMe()
+      .then((u) => {
+        if (active) setIsAdmin(u.role === "admin");
+      })
+      .catch(() => {
+        if (active) setIsAdmin(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const navItems = isAdmin
+    ? [...NAV_ITEMS, { href: "/admin", label: "Admin Trends", icon: "🛡️" }]
+    : NAV_ITEMS;
 
   async function handleLogout() {
     await logout();
@@ -59,7 +78,7 @@ export default function Sidebar() {
 
       {/* Nav items */}
       <nav style={{ flex: 1, display: "flex", flexDirection: "column", gap: "2px", padding: "0 0.75rem" }}>
-        {NAV_ITEMS.map(({ href, label, icon }) => {
+        {navItems.map(({ href, label, icon }) => {
           const active = pathname.startsWith(href);
           return (
             <Link key={href} href={href} style={{

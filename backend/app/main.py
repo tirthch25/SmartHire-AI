@@ -14,7 +14,7 @@ from redis.exceptions import ConnectionError as RedisConnectionError
 from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
 
-from app.api.v1 import ats, auth, cover_letter, dashboard, interview, job, resume
+from app.api.v1 import admin, ats, auth, cover_letter, dashboard, interview, job, resume
 from app.core.config import settings
 from app.core.database import init_db
 from app.core.rate_limiter import limiter
@@ -184,6 +184,7 @@ app.include_router(
 app.include_router(
     dashboard.router, prefix=f"{API_PREFIX}/dashboard", tags=["Dashboard"]
 )
+app.include_router(admin.router, prefix=f"{API_PREFIX}/admin", tags=["Admin"])
 
 
 # ── Health Check ─────────────────────────────────────────────────────────────

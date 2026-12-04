@@ -34,6 +34,8 @@ class Settings(BaseSettings):
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 15
     REFRESH_TOKEN_EXPIRE_DAYS: int = 7
     ALLOWED_ORIGINS: List[str] = ["http://localhost:3000"]
+    # Comma-separated emails or JSON list of users granted admin access automatically.
+    ADMIN_EMAILS: str = ""
 
     @field_validator("ALLOWED_ORIGINS", mode="before")
     @classmethod
@@ -41,6 +43,21 @@ class Settings(BaseSettings):
         if isinstance(v, str):
             return [origin.strip() for origin in v.split(",")]
         return v
+
+    @property
+    def admin_email_set(self) -> set[str]:
+        """Normalized lowercase set of allowlisted admin email addresses."""
+        raw = (self.ADMIN_EMAILS or "").strip()
+        if not raw:
+            return set()
+        if raw.startswith("["):
+            import json
+            try:
+                items = json.loads(raw)
+                return {str(item).strip().lower() for item in items if str(item).strip()}
+            except Exception:  # noqa: BLE001
+                pass
+        return {part.strip().lower() for part in raw.split(",") if part.strip()}
 
     # ── Database ──────────────────────────────────────────────
     DATABASE_URL: str = Field(
