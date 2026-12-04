@@ -55,25 +55,47 @@ function JobsContent() {
   const [selectedJob, setSelectedJob] = useState("");
   const [atsResult, setAtsResult] = useState<ATSResult | null>(null);
   const [loading, setLoading] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [jobsLoaded, setJobsLoaded] = useState(false);
   const [showAdd, setShowAdd] = useState(false);
   const [newJob, setNewJob] = useState({ title: "", company: "", description: "" });
   const [toast, setToast] = useState<{ msg: string; type: "success"|"error"|"info" } | null>(null);
 
   useEffect(() => {
-    api.get<{ items: Job[] }>("/job/list").then(d => setJobs(d.items ?? []));
-    api.get<{ items: Resume[] }>("/resume/list").then(d => setResumes((d.items ?? []).filter((r: Resume) => r.status === "completed")));
+    api.get<{ items: Job[] }>("/job/list")
+      .then(d => {
+        const items = d.items ?? [];
+        setJobs(items);
+        if (items.length === 0) setShowAdd(true);
+      })
+      .catch(err => setToast({ msg: err instanceof ApiError ? err.detail : "Failed to load saved jobs", type: "error" }))
+      .finally(() => setJobsLoaded(true));
+    api.get<{ items: Resume[] }>("/resume/list")
+      .then(d => setResumes((d.items ?? []).filter((r: Resume) => r.status === "completed")))
+      .catch(err => setToast({ msg: err instanceof ApiError ? err.detail : "Failed to load resumes", type: "error" }));
   }, []);
 
   async function saveJob() {
-    if (!newJob.title || newJob.description.length < 50) {
+    if (!newJob.title.trim() || newJob.description.trim().length < 50) {
       setToast({ msg: "Title and description (min 50 chars) required", type: "error" }); return;
     }
-    const j = await api.post<Job>("/job/create", newJob);
-    setJobs(prev => [j, ...prev]);
-    setSelectedJob(j.id);
-    setShowAdd(false);
-    setNewJob({ title: "", company: "", description: "" });
-    setToast({ msg: "Job saved! Background parsing started.", type: "success" });
+    setSaving(true);
+    try {
+      const j = await api.post<Job>("/job/create", {
+        title: newJob.title.trim(),
+        company: newJob.company.trim() || undefined,
+        description: newJob.description.trim(),
+      });
+      setJobs(prev => [j, ...prev]);
+      setSelectedJob(j.id);
+      setShowAdd(false);
+      setNewJob({ title: "", company: "", description: "" });
+      setToast({ msg: "Job saved! Background parsing started.", type: "success" });
+    } catch (err) {
+      setToast({ msg: err instanceof ApiError ? err.detail : "Failed to save job", type: "error" });
+    } finally {
+      setSaving(false);
+    }
   }
 
   async function runAnalysis() {
@@ -143,14 +165,18 @@ function JobsContent() {
                 </div>
               </div>
               <div className="form-group">
-                <label className="form-label">Job Description * (paste full JD)</label>
+                <label className="form-label">
+                  Job Description * (paste full JD — {newJob.description.trim().length}/50 min chars)
+                </label>
                 <textarea className="form-input form-textarea" rows={8}
                   placeholder="Paste the full job description here..."
                   value={newJob.description} onChange={e => setNewJob(p => ({ ...p, description: e.target.value }))} />
               </div>
               <div style={{ display: "flex", gap: "0.75rem", justifyContent: "flex-end" }}>
-                <button className="btn btn-secondary" onClick={() => setShowAdd(false)}>Cancel</button>
-                <button className="btn btn-primary" onClick={saveJob}>Save Job</button>
+                <button className="btn btn-secondary" onClick={() => setShowAdd(false)} disabled={saving}>Cancel</button>
+                <button className="btn btn-primary" onClick={saveJob} disabled={saving}>
+                  {saving ? "Saving..." : "Save Job"}
+                </button>
               </div>
             </div>
           </div>
@@ -170,7 +196,9 @@ function JobsContent() {
             <div className="form-group">
               <label className="form-label">Job Description</label>
               <select className="form-input" value={selectedJob} onChange={e => setSelectedJob(e.target.value)}>
-                <option value="">Select job...</option>
+                <option value="">
+                  {jobsLoaded && jobs.length === 0 ? "No saved jobs yet — add one above..." : "Select job..."}
+                </option>
                 {jobs.map(j => <option key={j.id} value={j.id}>{j.title}{j.company ? ` — ${j.company}` : ""}</option>)}
               </select>
             </div>
