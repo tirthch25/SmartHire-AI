@@ -44,13 +44,15 @@ async def test_auth_required_on_protected_route():
 
 
 async def test_job_suggestions_and_quick_role_require_auth():
-    """New smart job-match endpoints must reject unauthenticated callers."""
+    """New smart job-match and dashboard overview endpoints must reject unauthenticated callers."""
     from app.main import app
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
         sugg = await ac.get("/api/v1/job/suggestions")
         quick = await ac.post("/api/v1/job/quick-role", json={"title": "Backend Engineer"})
+        overview = await ac.get("/api/v1/dashboard/overview")
     assert sugg.status_code in (401, 403)
     assert quick.status_code in (401, 403)
+    assert overview.status_code in (401, 403)
 
 
 def test_fallback_role_suggestions_from_parsed_resume():

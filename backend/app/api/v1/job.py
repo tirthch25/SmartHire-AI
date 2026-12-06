@@ -142,6 +142,9 @@ async def create_job(
         body.description,
     )
 
+    from app.services.analytics_service import analytics_service
+    await analytics_service.invalidate_user_cache(user_id)
+
     logger.info("Job created", job_id=str(job.id), title=body.title, user_id=user_id)
     return JobResponse.model_validate(job)
 
@@ -192,6 +195,9 @@ async def create_quick_role(
         str(job.id),
         description,
     )
+
+    from app.services.analytics_service import analytics_service
+    await analytics_service.invalidate_user_cache(user_id)
 
     logger.info("Quick role job created", job_id=str(job.id), title=body.title, user_id=user_id)
     return JobResponse.model_validate(job)
@@ -447,4 +453,6 @@ async def delete_job(
         logger.warning("pgvector delete failed for job", job_id=str(job_id), error=str(e))
 
     await db.delete(job)
+    from app.services.analytics_service import analytics_service
+    await analytics_service.invalidate_user_cache(user_id)
     logger.info("Job deleted", job_id=str(job_id), user_id=user_id)

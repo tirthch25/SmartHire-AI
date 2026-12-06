@@ -13,7 +13,15 @@ import ProgressBar from "@/components/ProgressBar";
 import TaskProgressCard from "@/components/TaskProgressCard";
 import Toast from "@/components/Toast";
 import { api, ApiError } from "@/lib/api";
-import { isAbortError, pollTaskStatus, readCache, writeCache } from "@/lib/polling";
+import { readCache, writeCache } from "@/lib/cache";
+import { isAbortError, pollTaskStatus } from "@/lib/polling";
+import {
+  fetchJobs,
+  fetchResumes,
+  invalidateJobsCache,
+  type JobListItem,
+  type ResumeListItem,
+} from "@/lib/workspace";
 
 interface Job { id: string; title: string; company?: string; description: string; created_at: string; }
 interface Resume { id: string; filename: string; status: string; }
@@ -96,10 +104,9 @@ function JobsContent() {
   useEffect(() => {
     let active = true;
 
-    api.get<{ items: Job[] }>("/job/list")
-      .then(d => {
+    fetchJobs()
+      .then((items: JobListItem[]) => {
         if (!active) return;
-        const items = d.items ?? [];
         setJobs(items);
         if (items.length > 0) {
           setSelectedJob(prev => prev || items[0].id);
@@ -109,10 +116,10 @@ function JobsContent() {
         if (active) setToast({ msg: err instanceof ApiError ? err.detail : "Failed to load saved jobs", type: "error" });
       });
 
-    api.get<{ items: Resume[] }>("/resume/list")
-      .then(d => {
+    fetchResumes()
+      .then((items: ResumeListItem[]) => {
         if (!active) return;
-        const completed = (d.items ?? []).filter((r: Resume) => r.status === "completed");
+        const completed = items.filter((r) => r.status === "completed");
         setResumes(completed);
         if (!preselectedResume && completed.length > 0) {
           setSelectedResume(prev => prev || completed[0].id);
@@ -240,6 +247,7 @@ function JobsContent() {
           title: role.title,
           description: role.sample_description,
         });
+        invalidateJobsCache();
         setJobs(prev => [created, ...prev]);
         targetJobId = created.id;
       }
@@ -267,6 +275,7 @@ function JobsContent() {
         title,
         resume_id: selectedResume,
       });
+      invalidateJobsCache();
       setJobs(prev => [created, ...prev]);
       setSelectedJob(created.id);
       setQuickRoleTitle("");
@@ -289,6 +298,7 @@ function JobsContent() {
         company: newJob.company.trim() || undefined,
         description: newJob.description.trim(),
       });
+      invalidateJobsCache();
       setJobs(prev => [j, ...prev]);
       setSelectedJob(j.id);
       setShowAdd(false);

@@ -4,7 +4,7 @@
  */
 
 import { api, setTokens, clearTokens } from "@/lib/api";
-import { clearAppCache, readCache, removeCache, writeCache } from "@/lib/polling";
+import { clearAppCache, readCache, removeCache, writeCache } from "@/lib/cache";
 
 const USER_CACHE_KEY = "user";
 const USER_CACHE_TTL_MS = 5 * 60 * 1000;

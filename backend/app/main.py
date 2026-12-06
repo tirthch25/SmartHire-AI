@@ -2,6 +2,7 @@
 SmartHire AI — FastAPI Application Entry Point
 """
 
+import asyncio
 import logging
 from contextlib import asynccontextmanager
 
@@ -9,6 +10,7 @@ import structlog
 from fastapi import FastAPI, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
 from redis.exceptions import ConnectionError as RedisConnectionError
 from slowapi.errors import RateLimitExceeded
@@ -53,13 +55,9 @@ async def lifespan(app: FastAPI):
     """Manage application lifecycle: connect services on start, disconnect on stop."""
     logger.info("SmartHire AI starting up", env=settings.APP_ENV)
 
-    # Initialize PostgreSQL
-    await init_db()
-    logger.info("PostgreSQL connected")
-
-    # Initialize Redis
-    await init_redis()
-    logger.info("Redis connected")
+    # Connect PostgreSQL and Redis in parallel to minimize cold-start latency.
+    await asyncio.gather(init_db(), init_redis())
+    logger.info("Core services initialized")
 
     yield
 
@@ -104,10 +102,11 @@ app.add_middleware(
     # Set ALLOWED_ORIGIN_REGEX env var in production; leave empty string to disable.
     allow_origin_regex=settings.ALLOWED_ORIGIN_REGEX or None,
     allow_credentials=True,
-    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type", "X-Request-ID"],
     expose_headers=["X-Request-ID"],
 )
+app.add_middleware(GZipMiddleware, minimum_size=500)
 
 
 # ── Exception Handlers ───────────────────────────────────────────────────────
@@ -198,8 +197,7 @@ async def health_check():
     from app.core.database import get_db_status
     from app.core.redis_client import get_redis_status
 
-    db_ok = await get_db_status()
-    redis_ok = await get_redis_status()
+    db_ok, redis_ok = await asyncio.gather(get_db_status(), get_redis_status())
 
     overall = "healthy" if (db_ok and redis_ok) else "degraded"
 

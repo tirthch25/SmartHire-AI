@@ -10,6 +10,7 @@ import TaskProgressCard from "@/components/TaskProgressCard";
 import Toast from "@/components/Toast";
 import { api, ApiError } from "@/lib/api";
 import { isAbortError, pollTaskStatus } from "@/lib/polling";
+import { fetchJobs, fetchResumes } from "@/lib/workspace";
 
 const TONES = ["professional", "confident", "enthusiastic", "formal"];
 
@@ -47,11 +48,11 @@ export default function CoverLetterPage() {
   useEffect(() => {
     let active = true;
     Promise.all([
-      api.get<{ items: Resume[] }>("/resume/list").then(d => {
-        if (active) setResumes((d.items ?? []).filter((r: Resume) => r.status === "completed"));
+      fetchResumes().then(items => {
+        if (active) setResumes(items.filter(r => r.status === "completed"));
       }),
-      api.get<{ items: Job[] }>("/job/list").then(d => {
-        if (active) setJobs(d.items ?? []);
+      fetchJobs().then(items => {
+        if (active) setJobs(items);
       }),
       api.get<{ items: LetterSummary[] }>("/cover-letter/list").then(d => {
         if (active) setLetters(d.items ?? []);

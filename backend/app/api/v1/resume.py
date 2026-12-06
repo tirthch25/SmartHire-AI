@@ -160,6 +160,9 @@ async def upload_resume(
     resume.celery_task_id = task.id
     await db.flush()
 
+    from app.services.analytics_service import analytics_service
+    await analytics_service.invalidate_user_cache(user_id)
+
     logger.info(
         "Resume upload accepted",
         resume_id=str(resume.id),
@@ -309,6 +312,8 @@ async def delete_resume(
         logger.warning("pgvector delete failed", resume_id=str(resume_id), error=str(e))
 
     await db.delete(resume)
+    from app.services.analytics_service import analytics_service
+    await analytics_service.invalidate_user_cache(user_id)
     logger.info("Resume deleted", resume_id=str(resume_id), user_id=user_id)
 
 

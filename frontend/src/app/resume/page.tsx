@@ -8,12 +8,16 @@ import AppShell from "@/components/AppShell";
 import Toast from "@/components/Toast";
 import { api, ApiError } from "@/lib/api";
 import { isAbortError, pollTaskStatus } from "@/lib/polling";
+import {
+  fetchResumes,
+  getCachedResumes,
+  invalidateResumesCache,
+} from "@/lib/workspace";
 import Link from "next/link";
 
 interface ResumeSummary {
   id: string; filename: string; file_size: number; status: string; created_at: string;
 }
-interface PaginatedResumes { items: ResumeSummary[]; total: number; page: number; }
 interface UploadResponse { resume_id: string; task_id: string; status: string; }
 interface TaskStatus { task_id: string; state: string; progress: number; message: string; result?: unknown; }
 
@@ -39,8 +43,8 @@ export default function ResumePage() {
 
   async function loadResumes() {
     try {
-      const data = await api.get<PaginatedResumes>("/resume/list");
-      setResumes(data.items);
+      const items = await fetchResumes(true);
+      setResumes(items);
     } catch (err) {
       setToast({ msg: err instanceof ApiError ? err.detail : "Could not load resumes", type: "error" });
     }
@@ -48,12 +52,21 @@ export default function ResumePage() {
 
   useEffect(() => {
     let active = true;
-    api.get<PaginatedResumes>("/resume/list")
-      .then((data) => {
-        if (active) setResumes(data.items);
+    const cached = getCachedResumes();
+    if (cached) {
+      Promise.resolve().then(() => {
+        if (!active) return;
+        setResumes(cached);
+        setLoading(false);
+      });
+    }
+
+    fetchResumes(true)
+      .then((items) => {
+        if (active) setResumes(items);
       })
       .catch((err) => {
-        if (active) {
+        if (active && !cached) {
           setToast({ msg: err instanceof ApiError ? err.detail : "Could not load resumes", type: "error" });
         }
       })
@@ -80,6 +93,7 @@ export default function ResumePage() {
     fd.append("file", file);
     try {
       const res = await api.upload<UploadResponse>("/resume/upload", fd);
+      invalidateResumesCache();
       setToast({ msg: "Resume uploaded! Extracting your experience and skills…", type: "success" });
       await loadResumes();
       void startPolling(res.task_id, res.resume_id);
@@ -127,6 +141,7 @@ export default function ResumePage() {
     setDeletingId(id);
     try {
       await api.delete(`/resume/${id}`);
+      invalidateResumesCache();
       setResumes(prev => prev.filter(r => r.id !== id));
       setConfirmDeleteId(null);
       setToast({ msg: "Resume deleted", type: "info" });

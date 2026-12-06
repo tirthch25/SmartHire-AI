@@ -8,6 +8,8 @@ const isVercel = process.env.VERCEL === "1";
 const nextConfig: NextConfig = {
   // Only use standalone output for Docker; Vercel does not support it.
   ...(isVercel ? {} : { output: "standalone" }),
+  compress: true,
+  poweredByHeader: false,
 
   // Allow images from Vercel Blob CDN and localhost during development
   images: {

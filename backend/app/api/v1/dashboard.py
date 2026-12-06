@@ -85,3 +85,21 @@ async def get_activity(
     - Interview sessions created
     """
     return await analytics_service.get_activity(db, user_id, limit=limit)
+
+
+@router.get(
+    "/overview",
+    summary="Get complete dashboard payload in a single request",
+    status_code=status.HTTP_200_OK,
+)
+async def get_overview(
+    days: int = Query(30, ge=7, le=365, description="Lookback period in days"),
+    limit: int = Query(8, ge=1, le=50, description="Max number of activity items"),
+    user_id: str = Depends(get_current_user_id),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """
+    Combines `/stats`, `/analytics`, and `/activity` into one cached HTTP response
+    to eliminate parallel browser-to-API round trips.
+    """
+    return await analytics_service.get_overview(db, user_id, days=days, limit=limit)

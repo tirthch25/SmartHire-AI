@@ -9,7 +9,7 @@ import ScoreRing from "@/components/ScoreRing";
 import ProgressBar from "@/components/ProgressBar";
 import { api } from "@/lib/api";
 import { getMe } from "@/lib/auth";
-import { readCache, writeCache } from "@/lib/polling";
+import { readCache, writeCache } from "@/lib/cache";
 import Link from "next/link";
 
 interface Stats {
@@ -95,7 +95,7 @@ export default function DashboardPage() {
 
   useEffect(() => {
     let active = true;
-    const cached = readCache<DashboardBundle>("dashboard_bundle", 5 * 60_000);
+    const cached = readCache<DashboardBundle>("dashboard_overview", 5 * 60_000);
     if (cached) {
       Promise.resolve().then(() => {
         if (!active) return;
@@ -114,18 +114,14 @@ export default function DashboardPage() {
       })
       .catch(() => {});
 
-    Promise.all([
-      api.get<Stats>("/dashboard/stats"),
-      api.get<Analytics>("/dashboard/analytics?days=30"),
-      api.get<Activity>("/dashboard/activity?limit=8"),
-    ])
-      .then(([s, a, act]) => {
+    api.get<DashboardBundle>("/dashboard/overview?days=30&limit=8")
+      .then((overview) => {
         if (!active) return;
-        setStats(s);
-        setAnalytics(a);
-        setActivity(act);
+        setStats(overview.stats);
+        setAnalytics(overview.analytics);
+        setActivity(overview.activity);
         setLoadError(null);
-        writeCache<DashboardBundle>("dashboard_bundle", { stats: s, analytics: a, activity: act });
+        writeCache<DashboardBundle>("dashboard_overview", overview);
       })
       .catch((err) => {
         if (active && !cached) {

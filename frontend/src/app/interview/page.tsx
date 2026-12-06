@@ -10,6 +10,7 @@ import TaskProgressCard from "@/components/TaskProgressCard";
 import Toast from "@/components/Toast";
 import { api, ApiError } from "@/lib/api";
 import { isAbortError, pollTaskStatus } from "@/lib/polling";
+import { fetchJobs, fetchResumes } from "@/lib/workspace";
 
 interface Question {
   id: number; question: string; category: string;
@@ -55,11 +56,11 @@ export default function InterviewPage() {
   useEffect(() => {
     let active = true;
     Promise.all([
-      api.get<{ items: Resume[] }>("/resume/list").then(d => {
-        if (active) setResumes((d.items ?? []).filter((r: Resume) => r.status === "completed"));
+      fetchResumes().then(items => {
+        if (active) setResumes(items.filter(r => r.status === "completed"));
       }),
-      api.get<{ items: Job[] }>("/job/list").then(d => {
-        if (active) setJobs(d.items ?? []);
+      fetchJobs().then(items => {
+        if (active) setJobs(items);
       }),
       api.get<{ items: SessionSummary[] }>("/interview/list").then(d => {
         if (active) setSessions(d.items ?? []);

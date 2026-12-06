@@ -15,8 +15,6 @@ export interface PollTaskOptions {
   maxAttempts?: number;
 }
 
-const CACHE_PREFIX = "smarthire_cache:";
-
 function getPollDelay(attempt: number): number {
   if (attempt < 3) return 800;
   if (attempt < 8) return 1400;
@@ -73,59 +71,4 @@ export async function pollTaskStatus<T = Record<string, unknown>>(
   }
 
   throw new Error("This task is taking longer than expected. Please check back in a moment.");
-}
-
-export function readCache<T>(key: string, maxAgeMs = 120_000): T | null {
-  if (typeof window === "undefined") return null;
-  try {
-    const raw = sessionStorage.getItem(`${CACHE_PREFIX}${key}`);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as { ts: number; data: T };
-    if (Date.now() - parsed.ts > maxAgeMs) {
-      sessionStorage.removeItem(`${CACHE_PREFIX}${key}`);
-      return null;
-    }
-    return parsed.data;
-  } catch {
-    return null;
-  }
-}
-
-export function writeCache<T>(key: string, data: T): void {
-  if (typeof window === "undefined") return;
-  try {
-    sessionStorage.setItem(
-      `${CACHE_PREFIX}${key}`,
-      JSON.stringify({ ts: Date.now(), data })
-    );
-  } catch {
-    // Ignore storage quota / privacy mode errors
-  }
-}
-
-export function removeCache(key: string): void {
-  if (typeof window === "undefined") return;
-  try {
-    sessionStorage.removeItem(`${CACHE_PREFIX}${key}`);
-  } catch {
-    // Ignore storage errors
-  }
-}
-
-export function clearAppCache(): void {
-  if (typeof window === "undefined") return;
-  try {
-    const keysToRemove: string[] = [];
-    for (let i = 0; i < sessionStorage.length; i++) {
-      const key = sessionStorage.key(i);
-      if (key && key.startsWith(CACHE_PREFIX)) {
-        keysToRemove.push(key);
-      }
-    }
-    for (const key of keysToRemove) {
-      sessionStorage.removeItem(key);
-    }
-  } catch {
-    // Ignore storage errors
-  }
 }

@@ -54,48 +54,47 @@ class AnalyticsService:
             logger.debug("Dashboard stats served from cache", user_id=user_id)
             return cached
 
-        # Total resumes
-        total_resumes = await self._count(db, Resume, user_id)
-
-        # Total jobs
-        total_jobs = await self._count(db, Job, user_id)
-
-        # Total analyses
-        total_analyses = await self._count(db, ATSAnalysis, user_id)
-
-        # Total cover letters
-        total_cover_letters = await self._count(db, CoverLetter, user_id)
-
-        # Average ATS score
-        avg_result = await db.execute(
-            select(func.avg(ATSAnalysis.overall_score)).where(
-                ATSAnalysis.user_id == user_id
-            )
+        # Single SQL round-trip using scalar subqueries instead of 7 sequential queries.
+        stats_stmt = select(
+            select(func.count(Resume.id))
+            .where(Resume.user_id == user_id)
+            .scalar_subquery()
+            .label("total_resumes"),
+            select(func.count(Job.id))
+            .where(Job.user_id == user_id)
+            .scalar_subquery()
+            .label("total_jobs"),
+            select(func.count(ATSAnalysis.id))
+            .where(ATSAnalysis.user_id == user_id)
+            .scalar_subquery()
+            .label("total_analyses"),
+            select(func.count(CoverLetter.id))
+            .where(CoverLetter.user_id == user_id)
+            .scalar_subquery()
+            .label("total_cover_letters"),
+            select(func.avg(ATSAnalysis.overall_score))
+            .where(ATSAnalysis.user_id == user_id)
+            .scalar_subquery()
+            .label("avg_score"),
+            select(func.max(ATSAnalysis.overall_score))
+            .where(ATSAnalysis.user_id == user_id)
+            .scalar_subquery()
+            .label("best_score"),
+            select(func.max(Resume.created_at))
+            .where(Resume.user_id == user_id)
+            .scalar_subquery()
+            .label("last_upload"),
         )
-        avg_score = avg_result.scalar()
-
-        # Best ATS score
-        best_result = await db.execute(
-            select(func.max(ATSAnalysis.overall_score)).where(
-                ATSAnalysis.user_id == user_id
-            )
-        )
-        best_score = best_result.scalar()
-
-        # Last upload timestamp
-        last_upload_result = await db.execute(
-            select(func.max(Resume.created_at)).where(Resume.user_id == user_id)
-        )
-        last_upload = last_upload_result.scalar()
+        row = (await db.execute(stats_stmt)).one()
 
         stats = {
-            "total_resumes": total_resumes,
-            "total_analyses": total_analyses,
-            "total_jobs": total_jobs,
-            "total_cover_letters": total_cover_letters,
-            "average_ats_score": round(avg_score, 2) if avg_score else 0.0,
-            "best_ats_score": round(best_score, 2) if best_score else 0.0,
-            "last_upload": last_upload.isoformat() if last_upload else None,
+            "total_resumes": int(row.total_resumes or 0),
+            "total_analyses": int(row.total_analyses or 0),
+            "total_jobs": int(row.total_jobs or 0),
+            "total_cover_letters": int(row.total_cover_letters or 0),
+            "average_ats_score": round(float(row.avg_score), 2) if row.avg_score else 0.0,
+            "best_ats_score": round(float(row.best_score), 2) if row.best_score else 0.0,
+            "last_upload": row.last_upload.isoformat() if row.last_upload else None,
         }
 
         await cache_set(cache_key, stats, ttl=settings.CACHE_TTL_SECONDS)
@@ -206,11 +205,17 @@ class AnalyticsService:
 
     async def get_activity(self, db: AsyncSession, user_id: str, limit: int = 10) -> dict:
         """
-        Get recent user activity feed.
+        Get recent user activity feed (Redis-cached for 60s).
 
         Combines events from resumes, analyses, cover letters, and interview sessions,
         sorted by timestamp descending.
         """
+        cache_key = f"cache:activity:{user_id}:{limit}"
+        cached = await cache_get(cache_key)
+        if cached:
+            logger.debug("Dashboard activity served from cache", user_id=user_id)
+            return cached
+
         activities = []
         cutoff = datetime.now(timezone.utc) - timedelta(days=30)
 
@@ -267,21 +272,30 @@ class AnalyticsService:
         # Sort all activities by timestamp descending
         activities.sort(key=lambda x: x["timestamp"], reverse=True)
 
-        return {"activities": activities[:limit]}
+        payload = {"activities": activities[:limit]}
+        await cache_set(cache_key, payload, ttl=60)
+        return payload
 
-    @staticmethod
-    async def _count(db: AsyncSession, model, user_id: str) -> int:
-        """Count rows for a given model filtered by user_id."""
-        result = await db.execute(
-            select(func.count(model.id)).where(model.user_id == user_id)
-        )
-        return int(result.scalar() or 0)
+    async def get_overview(
+        self, db: AsyncSession, user_id: str, days: int = 30, limit: int = 8
+    ) -> dict:
+        """Return stats, analytics, and recent activity in a single response payload."""
+        stats = await self.get_stats(db, user_id)
+        analytics = await self.get_analytics(db, user_id, days=days)
+        activity = await self.get_activity(db, user_id, limit=limit)
+        return {
+            "stats": stats,
+            "analytics": analytics,
+            "activity": activity,
+        }
 
     async def invalidate_user_cache(self, user_id: str) -> None:
-        """Invalidate all dashboard caches for a user."""
+        """Invalidate all dashboard and suggestion caches for a user."""
         from app.core.redis_client import cache_delete_pattern
         await cache_delete_pattern(f"cache:dashboard:{user_id}")
         await cache_delete_pattern(f"cache:analytics:{user_id}:*")
+        await cache_delete_pattern(f"cache:activity:{user_id}:*")
+        await cache_delete_pattern(f"job_suggestions:{user_id}:*")
         logger.info("User analytics cache invalidated", user_id=user_id)
 
 
