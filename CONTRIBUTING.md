@@ -30,11 +30,12 @@ Thank you for your interest in contributing! This document covers the developmen
 ### Backend (Python)
 
 - **Style**: Follow [PEP 8](https://peps.python.org/pep-0008/)
-- **Linting**: `ruff check app/` (must pass before PR)
+- **Linting**: Run `ruff check app/ --select E,F,W,I --ignore E501,F821` inside `backend/` (must pass CI)
 - **Type hints**: Required on all public functions
 - **Docstrings**: Required on all modules, classes, and public methods
-- **Tests**: Required for all new API endpoints (see `tests/backend/`)
-- **Async**: Use `async/await` everywhere in FastAPI routes; Celery tasks use sync DB sessions
+- **Route ordering**: In FastAPI routers (`backend/app/api/v1/*.py`), register static paths (e.g. `/list`, `/suggestions`, `/quick-role`, `/overview`) **before** wildcard `/{id}` routes so UUID path parsing does not intercept static routes
+- **Tests**: Required for all new API endpoints (see `tests/backend/` and CI smoke tests in `backend/tests/`)
+- **Async & Cache**: Use `async/await` in FastAPI routes (wrap blocking Gemini SDK calls in `asyncio.to_thread`), invalidate user caches via `analytics_service.invalidate_user_cache()` on mutations, and use sync DB sessions inside Celery tasks
 
 ```python
 # Good
@@ -50,10 +51,14 @@ async def get_resume(
 
 ### Frontend (TypeScript)
 
-- **Style**: Follow the existing component patterns in `src/components/`
+- **Style**: Follow the existing component patterns in `frontend/src/components/`
+- **Linting & Build**: Run `npm run lint` and `npm run build` inside `frontend/` (React 19 ESLint enforces `react-hooks/set-state-in-effect` — keep state updates in async callbacks or event handlers)
 - **Types**: Prefer explicit interfaces over `any`
-- **CSS**: Use CSS variables from `globals.css` — avoid inline colors
-- **API calls**: Use the `api` client from `src/lib/api.ts`
+- **CSS**: Use CSS variables from `frontend/src/app/globals.css` — avoid hardcoded theme colors
+- **Data, Caching & Polling**:
+  - Use `api` from `src/lib/api.ts` for all API calls
+  - Use `src/lib/cache.ts` and `src/lib/workspace.ts` for cached workspace lists and cache invalidation
+  - Use `pollTaskStatus` from `src/lib/polling.ts` with `TaskProgressCard` (`src/components/TaskProgressCard.tsx`) for long-running Celery tasks
 
 ---
 
@@ -80,14 +85,22 @@ class TestMyFeature:
 
 Run tests with:
 ```bash
+# Full backend unit/integration suite (from project root; uses SQLite + FakeRedis fixtures)
 pytest tests/backend/test_<feature>.py -v
+
+# Backend CI smoke & config tests (from backend/)
+cd backend
+pytest tests/ -v
 ```
 
 ---
 
 ## Pull Request Process
 
-1. **Ensure CI passes**: `pytest` + `ruff check` + `npm run build`
+1. **Ensure CI passes**:
+   - Backend lint: `cd backend && ruff check app/ --select E,F,W,I --ignore E501,F821`
+   - Backend tests: `pytest` (root suite) and `cd backend && pytest tests/ -v`
+   - Frontend lint & build: `cd frontend && npm run lint && npm run build`
 2. **Add/update tests** for any changed behavior
 3. **Update docs** if you change API contracts or add new environment variables
 4. **Keep PRs focused**: one feature or fix per PR
@@ -98,22 +111,22 @@ pytest tests/backend/test_<feature>.py -v
 
 ### PR Checklist
 
-- [ ] Tests added/updated and passing locally
-- [ ] Ruff linter passes (`ruff check backend/app/`)
-- [ ] Frontend builds (`npm run build`)
+- [ ] Tests added/updated and passing locally (`tests/backend/` and `backend/tests/`)
+- [ ] Ruff linter passes (`cd backend && ruff check app/ --select E,F,W,I --ignore E501,F821`)
+- [ ] Frontend lint and build pass (`cd frontend && npm run lint && npm run build`)
 - [ ] No secrets or credentials committed
 - [ ] Docstrings added for new public functions
-- [ ] `.env.example` updated if new env vars added
+- [ ] `.env.example` / `frontend/.env.example` updated if new env vars added
 
 ---
 
 ## Adding a New AI Service
 
 1. Create `backend/app/services/my_service.py` following the existing pattern
-2. Add a corresponding Celery task in `backend/app/workers/tasks.py`
-3. Add API endpoint in the appropriate router under `backend/app/api/v1/`
-4. Add tests in `tests/backend/test_<feature>.py`
-5. Add the frontend page/component if needed
+2. Add a corresponding Celery task in `backend/app/workers/tasks.py` (or use `asyncio.to_thread` for interactive Gemini calls)
+3. Add the API endpoint in the appropriate router under `backend/app/api/v1/` (static paths before wildcard `/{id}` routes; call `analytics_service.invalidate_user_cache()` on mutations)
+4. Add tests in `tests/backend/test_<feature>.py` (and `backend/tests/test_api.py` if testing auth/schema behavior)
+5. Add or update the frontend page/component using `src/lib/polling.ts` + `TaskProgressCard` if async
 
 ---
 

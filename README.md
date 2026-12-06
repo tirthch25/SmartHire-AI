@@ -82,8 +82,8 @@ Most resumes are **rejected by ATS bots before a human ever sees them**. SmartHi
 ### 🧠 AI Resume Parsing
 Google Gemini 2.5 Flash extracts structured entities — name, email, phone, skills, work experience, education — from any PDF resume automatically.
 
-### 🎯 Semantic Job Matching
-Multi-dimensional matching using `SentenceTransformers` + Supabase `pgvector` embeddings for experience similarity, plus direct and fuzzy skills overlap scoring.
+### 🎯 Semantic Job Matching & Smart Role Discovery
+Automatically reads your parsed resume to suggest matching target roles (*"Are you looking for roles like these?"*) for one-click ATS scoring, supports instant role-title matching (`POST /job/quick-role`), and scores pasted JDs using `SentenceTransformers` + Supabase `pgvector` embeddings plus direct and fuzzy skills overlap.
 
 </td>
 <td width="50%">
@@ -102,8 +102,8 @@ Choose your tone (Professional · Confident · Enthusiastic · Formal), get a be
 <tr>
 <td width="50%">
 
-### 📈 Analytics Dashboard
-Track your ATS score trends over time, see component-level averages, monitor improvement velocity, and review your activity feed.
+### 📈 Analytics Dashboard & Guided Onboarding
+Single-request `/dashboard/overview` endpoint backed by scalar-subquery SQL and Redis caching, score trends, component averages, recent activity feed, and a 3-step onboarding workflow for first-time users.
 
 </td>
 <td width="50%">
@@ -255,12 +255,12 @@ SmartHire-AI/
 │   │   │   ├── auth.py           # Register / Login / Refresh
 │   │   │   ├── resume.py         # Upload / List / Delete
 │   │   │   ├── ats.py            # Analyze / Score
-│   │   │   ├── job.py            # Create / Match / Skill-Gap
+│   │   │   ├── job.py            # Create / Quick-Role / Suggestions / Match / Skill-Gap
 │   │   │   ├── interview.py      # Generate questions
 │   │   │   ├── cover_letter.py   # Generate / Export PDF
-│   │   │   ├── dashboard.py      # Stats / Analytics / Activity
+│   │   │   ├── dashboard.py      # Overview / Stats / Analytics / Activity
 │   │   │   └── admin.py          # Platform trends & user management
-│   │   ├── core/                 # Config, DB, Redis, Blob, Security
+│   │   ├── core/                 # Config, DB, Redis, Rate Limiter, Blob, Security
 │   │   ├── models/               # SQLAlchemy ORM (6 models)
 │   │   ├── schemas/              # Pydantic schemas (6 modules)
 │   │   ├── services/             # 10 AI service modules
@@ -276,12 +276,13 @@ SmartHire-AI/
 │   │   │   └── analytics_service.py
 │   │   └── workers/              # Celery app + 5 async tasks
 │   ├── alembic/                  # DB migrations (001–007)
-│   ├── tests/                    # CI smoke & config tests
+│   ├── tests/                    # CI smoke & config tests (`test_api.py`, `test_config.py`)
 │   ├── Dockerfile
 │   ├── Dockerfile.vercel
+│   ├── pytest.ini
 │   └── requirements.txt
 │
-├── ⚛️  frontend/                  # Next.js 16 + React 19 + TypeScript
+├── ⚛️  frontend/                  # Next.js 16 + React 19 + TypeScript (static Edge routes)
 │   ├── src/
 │   │   ├── app/                  # 9 Next.js App Router pages
 │   │   │   ├── page.tsx          # Landing / home
@@ -293,9 +294,10 @@ SmartHire-AI/
 │   │   │   ├── cover-letter/
 │   │   │   ├── profile/          # Account settings & usage stats
 │   │   │   └── admin/            # Role-gated admin trends & users
-│   │   ├── components/           # AppShell, Sidebar, Toast, ScoreRing…
-│   │   └── lib/                  # API client, auth helpers
+│   │   ├── components/           # AppShell, Sidebar, Toast, ScoreRing, ProgressBar, TaskProgressCard
+│   │   └── lib/                  # api.ts, auth.ts, cache.ts, polling.ts, workspace.ts
 │   ├── Dockerfile
+│   ├── next.config.ts
 │   └── package.json
 │
 ├── 🧪 tests/
@@ -333,7 +335,7 @@ cp .env.example .env
 cp frontend/.env.example frontend/.env.local
 
 # Add your local Gemini key and a generated SECRET_KEY to .env.
-# Set the Supabase URL and publishable key in frontend/.env.local.
+# Configure NEXT_PUBLIC_API_URL in frontend/.env.local if your API is not at /api/v1.
 # Keep production credentials in Vercel/GitHub environment settings.
 ```
 
@@ -417,7 +419,7 @@ Keep local settings in ignored env files and production secrets in the deploymen
 | `.env.example` | Backend and Docker local-development template | Yes |
 | `.env` | Local backend settings; use local PostgreSQL and Redis during development | No |
 | `frontend/.env.example` | Safe Next.js client configuration template | Yes |
-| `frontend/.env.local` | Supabase project URL, publishable key, and frontend settings | No |
+| `frontend/.env.local` | Frontend API URL (`NEXT_PUBLIC_API_URL`), app name, and optional public config | No |
 | `.env.local` | Local Vercel CLI values such as its short-lived OIDC token | No |
 
 Create local files from the templates:
@@ -429,7 +431,7 @@ Copy-Item frontend/.env.example frontend/.env.local
 
 The root `DATABASE_URL` should point to local PostgreSQL for local development. For deployment, set the Supabase Session Pooler URL in Vercel and as the GitHub Actions `DATABASE_URL` secret. Do not put production credentials in `.env.example` or copy the old Neon URL into deployment settings. Keep `REDIS_URL`, `CELERY_BROKER_URL`, `CELERY_RESULT_BACKEND`, `BLOB_READ_WRITE_TOKEN`, `GEMINI_API_KEY`, and `SECRET_KEY` server-side; never give secrets a `NEXT_PUBLIC_` prefix.
 
-`NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` are public client configuration values. They belong in `frontend/.env.local` for local development and in the Vercel project environment for Preview and Production. See [`docs/deployment.md`](docs/deployment.md) for production setup.
+`NEXT_PUBLIC_API_URL` (defaults to `/api/v1`) and `NEXT_PUBLIC_APP_NAME` belong in `frontend/.env.local` for local development (when running `npm run dev` on `:3000` with FastAPI on `:8000`, `next.config.ts` proxies `/api/v1/*` automatically) and in the Vercel project environment for Preview and Production. See [`docs/deployment.md`](docs/deployment.md) for production setup.
 
 ## 📡 API Reference
 
@@ -444,8 +446,10 @@ Full interactive docs at **`/api/docs`** (Swagger UI) · **`/api/redoc`** (ReDoc
 | `POST` | `/api/v1/auth/refresh` | Rotate access token |
 | `POST` | `/api/v1/auth/logout` | Invalidate refresh token |
 | `GET`  | `/api/v1/auth/me` | Get current user profile |
+| `PUT`  | `/api/v1/auth/me` | Update user profile / password |
 | `POST` | `/api/v1/resume/upload` | Upload PDF resume (→ Celery pipeline) |
 | `GET`  | `/api/v1/resume/list` | List all user resumes |
+| `GET`  | `/api/v1/resume/task/{task_id}/status` | Poll resume processing status |
 | `GET`  | `/api/v1/resume/{id}` | Get resume metadata & parsed data |
 | `DELETE` | `/api/v1/resume/{id}` | Delete a resume |
 | `GET`  | `/api/v1/resume/{id}/download` | Authenticated download route for private PDF |
@@ -455,24 +459,29 @@ Full interactive docs at **`/api/docs`** (Swagger UI) · **`/api/redoc`** (ReDoc
 | `GET`  | `/api/v1/ats/history` | List all analyses (paginated) |
 | `GET`  | `/api/v1/ats/export/{analysis_id}` | Export ATS report as PDF |
 | `POST` | `/api/v1/job/create` | Save a job description |
+| `POST` | `/api/v1/job/quick-role` | Create benchmark JD from a role title (AI-drafted) |
+| `GET`  | `/api/v1/job/suggestions` | Suggest target roles inferred from parsed resume |
 | `GET`  | `/api/v1/job/list` | List saved jobs |
 | `DELETE` | `/api/v1/job/{job_id}` | Delete a job |
 | `POST` | `/api/v1/job/match` | Get semantic match score |
 | `GET`  | `/api/v1/job/skill-gap` | Skill gap analysis with resources |
 | `POST` | `/api/v1/interview/generate` | Generate interview questions (→ Celery) |
+| `GET`  | `/api/v1/interview/status/{task_id}` | Poll interview generation status |
 | `GET`  | `/api/v1/interview/{session_id}` | Get generated questions |
 | `GET`  | `/api/v1/interview/list` | List all interview sessions |
 | `POST` | `/api/v1/cover-letter/generate` | Generate cover letter (→ Celery) |
+| `GET`  | `/api/v1/cover-letter/status/{task_id}` | Poll cover letter generation status |
 | `PUT`  | `/api/v1/cover-letter/{id}` | Edit a cover letter |
 | `GET`  | `/api/v1/cover-letter/list` | List all cover letters |
 | `GET`  | `/api/v1/cover-letter/{id}/export` | Export cover letter as PDF |
+| `GET`  | `/api/v1/dashboard/overview` | Combined stats, analytics, and activity feed (1 request) |
 | `GET`  | `/api/v1/dashboard/stats` | Dashboard summary stats |
 | `GET`  | `/api/v1/dashboard/analytics` | Score trends + chart data |
 | `GET`  | `/api/v1/dashboard/activity` | Recent activity feed |
 | `GET`  | `/api/v1/admin/overview` | Platform-wide trends & metrics (admin only) |
 | `GET`  | `/api/v1/admin/users` | Paginated users & usage counts (admin only) |
 | `PATCH` | `/api/v1/admin/users/{id}` | Update user role or active status (admin only) |
-| `GET`  | `/health` | Service health check |
+| `GET`  | `/health`, `/api/health` | Service health check (DB & Redis) |
 
 > 🔒 All non-auth endpoints require: `Authorization: Bearer <access_token>`
 
@@ -481,24 +490,19 @@ Full interactive docs at **`/api/docs`** (Swagger UI) · **`/api/redoc`** (ReDoc
 ## 🧪 Running Tests
 
 ```bash
-# From project root
-pip install -r backend/requirements.txt pytest-asyncio httpx
-
-# Run entire test suite
-pytest
-
-# Verbose mode with test names
+# 1. Full unit/integration test suite (from project root; uses SQLite + FakeRedis)
+pip install -r backend/requirements.txt -r backend/requirements-dev.txt
 pytest -v
 
-# Single file
+# Single suite
 pytest tests/backend/test_auth.py -v
-
-# With HTML coverage report
-pytest --cov=backend/app --cov-report=html
-open htmlcov/index.html
 
 # Skip integration tests (no external services needed)
 pytest -m "not integration"
+
+# 2. CI smoke & config tests (from backend/)
+cd backend
+pytest tests/ -v
 ```
 
 ### Test Coverage
