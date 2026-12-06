@@ -7,6 +7,7 @@ import { useEffect, useRef, useState } from "react";
 import AppShell from "@/components/AppShell";
 import Toast from "@/components/Toast";
 import { api, ApiError } from "@/lib/api";
+import { isAbortError, pollTaskStatus } from "@/lib/polling";
 import Link from "next/link";
 
 interface ResumeSummary {
@@ -26,27 +27,45 @@ function StatusBadge({ status }: { status: string }) {
 
 export default function ResumePage() {
   const [resumes, setResumes] = useState<ResumeSummary[]>([]);
+  const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
   const [taskProgress, setTaskProgress] = useState<{ [key: string]: TaskStatus }>({});
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
   const [toast, setToast] = useState<{ msg: string; type: "success"|"error"|"info" } | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
-  const pollRefs = useRef<{ [taskId: string]: ReturnType<typeof setInterval> }>({});
+  const abortRefs = useRef<{ [taskId: string]: AbortController }>({});
 
   async function loadResumes() {
     try {
       const data = await api.get<PaginatedResumes>("/resume/list");
       setResumes(data.items);
-    } catch { /* ignore */ }
+    } catch (err) {
+      setToast({ msg: err instanceof ApiError ? err.detail : "Could not load resumes", type: "error" });
+    }
   }
 
   useEffect(() => {
-    void (async () => {
-      try {
-        const data = await api.get<PaginatedResumes>("/resume/list");
-        setResumes(data.items);
-      } catch { /* ignore */ }
-    })();
+    let active = true;
+    api.get<PaginatedResumes>("/resume/list")
+      .then((data) => {
+        if (active) setResumes(data.items);
+      })
+      .catch((err) => {
+        if (active) {
+          setToast({ msg: err instanceof ApiError ? err.detail : "Could not load resumes", type: "error" });
+        }
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+
+    const controllers = abortRefs.current;
+    return () => {
+      active = false;
+      Object.values(controllers).forEach((c) => c.abort());
+    };
   }, []);
 
   async function uploadFile(file: File) {
@@ -61,9 +80,9 @@ export default function ResumePage() {
     fd.append("file", file);
     try {
       const res = await api.upload<UploadResponse>("/resume/upload", fd);
-      setToast({ msg: "Resume uploaded! Processing started.", type: "success" });
+      setToast({ msg: "Resume uploaded! Extracting your experience and skills…", type: "success" });
       await loadResumes();
-      startPolling(res.task_id, res.resume_id);
+      void startPolling(res.task_id, res.resume_id);
     } catch (err) {
       const msg = err instanceof ApiError ? err.detail : "Upload failed";
       setToast({ msg, type: "error" });
@@ -72,31 +91,59 @@ export default function ResumePage() {
     }
   }
 
-  function startPolling(taskId: string, resumeId: string) {
-    const interval = setInterval(async () => {
-      const status = await api.get<TaskStatus>(`/resume/task/${taskId}/status`);
-      setTaskProgress(prev => ({ ...prev, [resumeId]: status }));
-      if (status.state === "SUCCESS" || status.state === "FAILURE") {
-        clearInterval(interval);
-        delete pollRefs.current[taskId];
-        await loadResumes();
-        if (status.state === "SUCCESS") setToast({ msg: "Resume processed successfully!", type: "success" });
-        else setToast({ msg: "Resume processing failed", type: "error" });
-      }
-    }, 2000);
-    pollRefs.current[taskId] = interval;
+  async function startPolling(taskId: string, resumeId: string) {
+    const controller = new AbortController();
+    abortRefs.current[taskId] = controller;
+    setTaskProgress((prev) => ({
+      ...prev,
+      [resumeId]: { task_id: taskId, state: "PENDING", progress: 10, message: "Queued for parsing…" },
+    }));
+
+    try {
+      await pollTaskStatus(`/resume/task/${taskId}/status`, {
+        signal: controller.signal,
+        onProgress: (progress, message, state) => {
+          setTaskProgress((prev) => ({
+            ...prev,
+            [resumeId]: { task_id: taskId, state, progress, message: message || "Parsing resume…" },
+          }));
+        },
+      });
+      await loadResumes();
+      setToast({ msg: "Resume ready for ATS matching!", type: "success" });
+    } catch (err) {
+      if (isAbortError(err)) return;
+      await loadResumes();
+      setToast({
+        msg: err instanceof Error ? err.message : "Resume processing failed",
+        type: "error",
+      });
+    } finally {
+      delete abortRefs.current[taskId];
+    }
   }
 
   async function deleteResume(id: string) {
-    if (!confirm("Delete this resume? This cannot be undone.")) return;
-    await api.delete(`/resume/${id}`);
-    setResumes(prev => prev.filter(r => r.id !== id));
-    setToast({ msg: "Resume deleted", type: "info" });
+    setDeletingId(id);
+    try {
+      await api.delete(`/resume/${id}`);
+      setResumes(prev => prev.filter(r => r.id !== id));
+      setConfirmDeleteId(null);
+      setToast({ msg: "Resume deleted", type: "info" });
+    } catch (err) {
+      setToast({ msg: err instanceof ApiError ? err.detail : "Could not delete resume", type: "error" });
+    } finally {
+      setDeletingId(null);
+    }
   }
 
   async function downloadResume(id: string) {
-    const res = await api.get<{ download_url: string }>(`/resume/${id}/download`);
-    await api.download(res.download_url);
+    try {
+      const res = await api.get<{ download_url: string }>(`/resume/${id}/download`);
+      await api.download(res.download_url);
+    } catch (err) {
+      setToast({ msg: err instanceof ApiError ? err.detail : "Download failed", type: "error" });
+    }
   }
 
   return (
@@ -139,43 +186,81 @@ export default function ResumePage() {
         </div>
 
         {/* Resumes List */}
-        {resumes.length > 0 && (
+        {loading ? (
+          <div style={{ display: "flex", flexDirection: "column", gap: "0.75rem" }}>
+            {[...Array(2)].map((_, i) => (
+              <div key={i} className="skeleton" style={{ height: "82px", borderRadius: "var(--radius-lg)" }} />
+            ))}
+          </div>
+        ) : resumes.length > 0 && (
           <div>
             <h3 style={{ marginBottom: "0.875rem" }}>Your Resumes ({resumes.length})</h3>
             <div style={{ display: "flex", flexDirection: "column", gap: "0.75rem" }}>
               {resumes.map(r => {
                 const task = taskProgress[r.id];
+                const isProcessing = task && task.state !== "SUCCESS" && task.state !== "FAILURE";
                 return (
-                  <div key={r.id} className="card" style={{ display: "flex", alignItems: "center", gap: "1rem" }}>
+                  <div key={r.id} className="card" style={{ display: "flex", alignItems: "center", gap: "1rem", flexWrap: "wrap" }}>
                     <div style={{ fontSize: "1.75rem" }}>📄</div>
-                    <div style={{ flex: 1, minWidth: 0 }}>
+                    <div style={{ flex: 1, minWidth: "200px" }}>
                       <div style={{ display: "flex", alignItems: "center", gap: "0.5rem", marginBottom: "0.25rem" }}>
                         <span className="truncate" style={{ fontWeight: 500, fontSize: "0.9375rem" }}>{r.filename}</span>
-                        <StatusBadge status={task?.state === "PROGRESS" ? "processing" : r.status} />
+                        <StatusBadge status={isProcessing ? "processing" : r.status} />
                       </div>
                       <div style={{ fontSize: "0.75rem", color: "var(--text-muted)" }}>
                         {(r.file_size / 1024).toFixed(0)} KB · {new Date(r.created_at).toLocaleDateString()}
                       </div>
-                      {task?.state === "PROGRESS" && (
+                      {isProcessing && (
                         <div style={{ marginTop: "0.5rem" }}>
                           <div className="progress-bar">
                             <div className="progress-fill"
-                              style={{ width: `${task.progress}%`, background: "var(--accent)" }} />
+                              style={{ width: `${Math.max(8, task.progress)}%`, background: "var(--accent)" }} />
                           </div>
                           <div style={{ fontSize: "0.6875rem", color: "var(--text-muted)", marginTop: "0.25rem" }}>
-                            {task.message}
+                            {task.message || "Analyzing resume structure…"} ({Math.round(task.progress)}%)
                           </div>
                         </div>
                       )}
                     </div>
-                    <div style={{ display: "flex", gap: "0.5rem", flexShrink: 0 }}>
+                    <div style={{ display: "flex", gap: "0.5rem", flexShrink: 0, alignItems: "center" }}>
                       {r.status === "completed" && (
                         <Link href={`/jobs?resume=${r.id}`} className="btn btn-primary btn-sm">
-                          Analyze
+                          Analyze →
                         </Link>
                       )}
-                      <button className="btn btn-secondary btn-sm" onClick={() => downloadResume(r.id)}>↓</button>
-                      <button className="btn btn-danger btn-sm" onClick={() => deleteResume(r.id)}>✕</button>
+                      <button
+                        className="btn btn-secondary btn-sm"
+                        title="Download PDF"
+                        onClick={() => downloadResume(r.id)}
+                      >
+                        ↓
+                      </button>
+                      {confirmDeleteId === r.id ? (
+                        <div style={{ display: "flex", gap: "0.375rem", alignItems: "center" }}>
+                          <button
+                            className="btn btn-danger btn-sm"
+                            disabled={deletingId === r.id}
+                            onClick={() => deleteResume(r.id)}
+                          >
+                            {deletingId === r.id ? "Deleting..." : "Confirm"}
+                          </button>
+                          <button
+                            className="btn btn-secondary btn-sm"
+                            disabled={deletingId === r.id}
+                            onClick={() => setConfirmDeleteId(null)}
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          className="btn btn-danger btn-sm"
+                          title="Delete resume"
+                          onClick={() => setConfirmDeleteId(r.id)}
+                        >
+                          ✕
+                        </button>
+                      )}
                     </div>
                   </div>
                 );
@@ -184,7 +269,7 @@ export default function ResumePage() {
           </div>
         )}
 
-        {resumes.length === 0 && !uploading && (
+        {!loading && resumes.length === 0 && !uploading && (
           <p style={{ color: "var(--text-muted)", textAlign: "center", padding: "2rem" }}>
             No resumes uploaded yet. Drop a PDF above to get started.
           </p>

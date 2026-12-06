@@ -3,13 +3,16 @@
  * SmartHire AI — Job Match Page
  * Add job descriptions → trigger ATS analysis → view score + skill gap
  */
-import { useEffect, useState, Suspense } from "react";
+import { useEffect, useRef, useState, Suspense } from "react";
 import { useSearchParams } from "next/navigation";
+import Link from "next/link";
 import AppShell from "@/components/AppShell";
 import ScoreRing from "@/components/ScoreRing";
 import ProgressBar from "@/components/ProgressBar";
+import TaskProgressCard from "@/components/TaskProgressCard";
 import Toast from "@/components/Toast";
 import { api, ApiError } from "@/lib/api";
+import { isAbortError, pollTaskStatus } from "@/lib/polling";
 
 interface Job { id: string; title: string; company?: string; description: string; created_at: string; }
 interface Resume { id: string; filename: string; status: string; }
@@ -55,11 +58,17 @@ function JobsContent() {
   const [selectedJob, setSelectedJob] = useState("");
   const [atsResult, setAtsResult] = useState<ATSResult | null>(null);
   const [loading, setLoading] = useState(false);
+  const [taskState, setTaskState] = useState<{ progress: number; message: string }>({
+    progress: 10,
+    message: "Preparing analysis…",
+  });
   const [saving, setSaving] = useState(false);
   const [jobsLoaded, setJobsLoaded] = useState(false);
+  const [resumesLoaded, setResumesLoaded] = useState(false);
   const [showAdd, setShowAdd] = useState(false);
   const [newJob, setNewJob] = useState({ title: "", company: "", description: "" });
   const [toast, setToast] = useState<{ msg: string; type: "success"|"error"|"info" } | null>(null);
+  const pollAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     api.get<{ items: Job[] }>("/job/list")
@@ -72,7 +81,12 @@ function JobsContent() {
       .finally(() => setJobsLoaded(true));
     api.get<{ items: Resume[] }>("/resume/list")
       .then(d => setResumes((d.items ?? []).filter((r: Resume) => r.status === "completed")))
-      .catch(err => setToast({ msg: err instanceof ApiError ? err.detail : "Failed to load resumes", type: "error" }));
+      .catch(err => setToast({ msg: err instanceof ApiError ? err.detail : "Failed to load resumes", type: "error" }))
+      .finally(() => setResumesLoaded(true));
+
+    return () => {
+      pollAbortRef.current?.abort();
+    };
   }, []);
 
   async function saveJob() {
@@ -102,33 +116,45 @@ function JobsContent() {
     if (!selectedResume || !selectedJob) {
       setToast({ msg: "Select a resume and job first", type: "error" }); return;
     }
-    setLoading(true); setAtsResult(null);
+    pollAbortRef.current?.abort();
+    const controller = new AbortController();
+    pollAbortRef.current = controller;
+
+    setLoading(true);
+    setAtsResult(null);
+    setTaskState({ progress: 10, message: "Queueing semantic ATS analysis…" });
     try {
       const trigger = await api.post<{ task_id: string }>("/ats/analyze", { resume_id: selectedResume, job_id: selectedJob });
-      // Poll task
-      let done = false;
-      while (!done) {
-        await new Promise(r => setTimeout(r, 2500));
-        const status = await api.get<{ state: string }>(`/ats/status/${trigger.task_id}`);
-        if (status.state === "SUCCESS") {
-          const result = await api.get<ATSResult>(`/ats/score/${selectedResume}?job_id=${selectedJob}`);
-          setAtsResult(result); done = true;
-        } else if (status.state === "FAILURE") {
-          setToast({ msg: "Analysis failed", type: "error" }); done = true;
-        }
-      }
+      await pollTaskStatus(`/ats/status/${trigger.task_id}`, {
+        signal: controller.signal,
+        onProgress: (progress, message) => {
+          setTaskState({
+            progress: Math.max(12, progress),
+            message: message || "Comparing keywords, skills, and role fit…",
+          });
+        },
+      });
+      const result = await api.get<ATSResult>(`/ats/score/${selectedResume}?job_id=${selectedJob}`);
+      setAtsResult(result);
     } catch (err) {
-      setToast({ msg: err instanceof ApiError ? err.detail : "Error", type: "error" });
-    } finally { setLoading(false); }
+      if (isAbortError(err)) return;
+      setToast({ msg: err instanceof Error ? err.message : "Could not complete ATS analysis", type: "error" });
+    } finally {
+      setLoading(false);
+    }
   }
 
   async function exportPDF() {
     if (!atsResult) return;
-    const res = await api.get<{ download_url: string }>(`/ats/export/${atsResult.id}`);
-    if (res.download_url.includes("/status/")) {
-      setToast({ msg: "PDF export queued. Refresh in a moment.", type: "info" });
-    } else {
-      await api.download(res.download_url);
+    try {
+      const res = await api.get<{ download_url: string }>(`/ats/export/${atsResult.id}`);
+      if (res.download_url.includes("/status/")) {
+        setToast({ msg: "PDF export queued. Refresh in a moment.", type: "info" });
+      } else {
+        await api.download(res.download_url);
+      }
+    } catch (err) {
+      setToast({ msg: err instanceof ApiError ? err.detail : "PDF export failed", type: "error" });
     }
   }
 
@@ -189,9 +215,16 @@ function JobsContent() {
             <div className="form-group">
               <label className="form-label">Resume</label>
               <select className="form-input" value={selectedResume} onChange={e => setSelectedResume(e.target.value)}>
-                <option value="">Select resume...</option>
+                <option value="">
+                  {resumesLoaded && resumes.length === 0 ? "No parsed resumes yet..." : "Select resume..."}
+                </option>
                 {resumes.map(r => <option key={r.id} value={r.id}>{r.filename}</option>)}
               </select>
+              {resumesLoaded && resumes.length === 0 && (
+                <Link href="/resume" style={{ fontSize: "0.75rem", marginTop: "0.25rem" }}>
+                  Upload a PDF resume first →
+                </Link>
+              )}
             </div>
             <div className="form-group">
               <label className="form-label">Job Description</label>
@@ -204,10 +237,19 @@ function JobsContent() {
             </div>
             <button className="btn btn-primary" onClick={runAnalysis} disabled={loading || !selectedResume || !selectedJob}
               style={{ whiteSpace: "nowrap" }}>
-              {loading ? <span className="animate-spin" style={{ display: "inline-block" }}>⟳</span> : "Analyze →"}
+              {loading ? "Analyzing…" : "Analyze →"}
             </button>
           </div>
         </div>
+
+        {loading && (
+          <TaskProgressCard
+            title="Running ATS Match"
+            progress={taskState.progress}
+            message={taskState.message}
+            subtitle="Usually completes in 5–15 seconds"
+          />
+        )}
 
         {/* ATS Result */}
         {atsResult && (

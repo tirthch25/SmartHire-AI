@@ -4,6 +4,11 @@
  */
 
 import { api, setTokens, clearTokens } from "@/lib/api";
+import { clearAppCache, readCache, removeCache, writeCache } from "@/lib/polling";
+
+const USER_CACHE_KEY = "user";
+const USER_CACHE_TTL_MS = 5 * 60 * 1000;
+let inflightMeRequest: Promise<User> | null = null;
 
 export interface User {
   id: string;
@@ -32,10 +37,26 @@ export interface TokenResponse {
   expires_in: number;
 }
 
+export function getCachedUser(): User | null {
+  return readCache<User>(USER_CACHE_KEY, USER_CACHE_TTL_MS);
+}
+
+export function setCachedUser(user: User): void {
+  writeCache(USER_CACHE_KEY, user);
+}
+
+export function clearCachedUser(): void {
+  inflightMeRequest = null;
+  removeCache(USER_CACHE_KEY);
+}
+
 export async function login(payload: LoginPayload): Promise<User> {
+  clearAppCache();
   const tokens = await api.post<TokenResponse>("/auth/login", payload);
   setTokens(tokens.access_token, tokens.refresh_token);
-  return api.get<User>("/auth/me");
+  const user = await api.get<User>("/auth/me");
+  setCachedUser(user);
+  return user;
 }
 
 export async function register(payload: RegisterPayload): Promise<User> {
@@ -46,12 +67,31 @@ export async function logout(): Promise<void> {
   try {
     await api.post("/auth/logout");
   } finally {
+    inflightMeRequest = null;
+    clearAppCache();
     clearTokens();
   }
 }
 
-export async function getMe(): Promise<User> {
-  return api.get<User>("/auth/me");
+export async function getMe(forceRefresh = false): Promise<User> {
+  if (!forceRefresh) {
+    const cached = getCachedUser();
+    if (cached) return cached;
+  }
+
+  if (!inflightMeRequest) {
+    inflightMeRequest = api
+      .get<User>("/auth/me")
+      .then((user) => {
+        setCachedUser(user);
+        return user;
+      })
+      .finally(() => {
+        inflightMeRequest = null;
+      });
+  }
+
+  return inflightMeRequest;
 }
 
 export function isAuthenticated(): boolean {

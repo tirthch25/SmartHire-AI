@@ -34,6 +34,22 @@ function setTokens(access: string, refresh: string) {
 function clearTokens() {
   localStorage.removeItem("access_token");
   localStorage.removeItem("refresh_token");
+  if (typeof window !== "undefined") {
+    try {
+      const toRemove: string[] = [];
+      for (let i = 0; i < sessionStorage.length; i++) {
+        const key = sessionStorage.key(i);
+        if (key && key.startsWith("smarthire_cache:")) {
+          toRemove.push(key);
+        }
+      }
+      for (const key of toRemove) {
+        sessionStorage.removeItem(key);
+      }
+    } catch {
+      // Ignore storage access issues
+    }
+  }
 }
 
 async function refreshAccessToken(): Promise<string | null> {

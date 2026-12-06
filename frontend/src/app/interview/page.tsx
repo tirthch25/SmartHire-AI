@@ -3,10 +3,13 @@
  * SmartHire AI — Interview Assistant Page
  * Select resume + job → generate questions → view by category
  */
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import AppShell from "@/components/AppShell";
+import TaskProgressCard from "@/components/TaskProgressCard";
 import Toast from "@/components/Toast";
 import { api, ApiError } from "@/lib/api";
+import { isAbortError, pollTaskStatus } from "@/lib/polling";
 
 interface Question {
   id: number; question: string; category: string;
@@ -36,7 +39,13 @@ export default function InterviewPage() {
   const [filter, setFilter] = useState("All");
   const [expanded, setExpanded] = useState<Set<number>>(new Set());
   const [loading, setLoading] = useState(false);
+  const [dataReady, setDataReady] = useState(false);
+  const [taskState, setTaskState] = useState<{ progress: number; message: string }>({
+    progress: 10,
+    message: "Reviewing resume & job skills…",
+  });
   const [toast, setToast] = useState<{ msg: string; type: "success"|"error"|"info" } | null>(null);
+  const pollAbortRef = useRef<AbortController | null>(null);
 
   const [form, setForm] = useState({
     resume_id: "", job_id: "", difficulty: "medium",
@@ -44,16 +53,42 @@ export default function InterviewPage() {
   });
 
   useEffect(() => {
-    api.get<{ items: Resume[] }>("/resume/list").then(d => setResumes((d.items ?? []).filter((r: Resume) => r.status === "completed")));
-    api.get<{ items: Job[] }>("/job/list").then(d => setJobs(d.items ?? []));
-    api.get<{ items: SessionSummary[] }>("/interview/list").then(d => setSessions(d.items ?? []));
+    let active = true;
+    Promise.all([
+      api.get<{ items: Resume[] }>("/resume/list").then(d => {
+        if (active) setResumes((d.items ?? []).filter((r: Resume) => r.status === "completed"));
+      }),
+      api.get<{ items: Job[] }>("/job/list").then(d => {
+        if (active) setJobs(d.items ?? []);
+      }),
+      api.get<{ items: SessionSummary[] }>("/interview/list").then(d => {
+        if (active) setSessions(d.items ?? []);
+      }),
+    ])
+      .catch(err => {
+        if (active) setToast({ msg: err instanceof ApiError ? err.detail : "Could not load interview prep workspace", type: "error" });
+      })
+      .finally(() => {
+        if (active) setDataReady(true);
+      });
+
+    return () => {
+      active = false;
+      pollAbortRef.current?.abort();
+    };
   }, []);
 
   async function generate() {
     if (!form.resume_id || !form.job_id) {
       setToast({ msg: "Select a resume and job", type: "error" }); return;
     }
-    setLoading(true); setActiveSession(null);
+    pollAbortRef.current?.abort();
+    const controller = new AbortController();
+    pollAbortRef.current = controller;
+
+    setLoading(true);
+    setActiveSession(null);
+    setTaskState({ progress: 10, message: "Analyzing your resume against the target role…" });
     try {
       const focus = form.focus_areas.split(",").map(s => s.trim()).filter(Boolean);
       const res = await api.post<{ session_id: string; task_id: string }>("/interview/generate", {
@@ -61,30 +96,33 @@ export default function InterviewPage() {
         difficulty: form.difficulty, question_count: form.question_count,
         focus_areas: focus,
       });
-      // Poll
-      let done = false;
-      while (!done) {
-        await new Promise(r => setTimeout(r, 2500));
-        const status = await api.get<{ state: string }>(`/interview/status/${res.task_id}`);
-        if (status.state === "SUCCESS") {
-          const session = await api.get<Session>(`/interview/${res.session_id}`);
-          setActiveSession(session);
-          setSessions(prev => [{ id: session.id, question_count: session.question_count, created_at: session.created_at }, ...prev]);
-          done = true;
-          setToast({ msg: `${session.question_count} questions generated!`, type: "success" });
-        } else if (status.state === "FAILURE") {
-          setToast({ msg: "Generation failed", type: "error" }); done = true;
-        }
-      }
+      await pollTaskStatus(`/interview/status/${res.task_id}`, {
+        signal: controller.signal,
+        onProgress: (progress, message) => {
+          setTaskState({
+            progress: Math.max(12, progress),
+            message: message || "Crafting tailored questions & hints…",
+          });
+        },
+      });
+      const session = await api.get<Session>(`/interview/${res.session_id}`);
+      setActiveSession(session);
+      setSessions(prev => [{ id: session.id, question_count: session.question_count, created_at: session.created_at }, ...prev]);
+      setToast({ msg: `${session.question_count} questions ready!`, type: "success" });
     } catch (err) {
-      setToast({ msg: err instanceof ApiError ? err.detail : "Error", type: "error" });
+      if (isAbortError(err)) return;
+      setToast({ msg: err instanceof Error ? err.message : "Could not generate questions", type: "error" });
     } finally { setLoading(false); }
   }
 
   async function loadSession(id: string) {
-    const session = await api.get<Session>(`/interview/${id}`);
-    setActiveSession(session);
-    setFilter("All");
+    try {
+      const session = await api.get<Session>(`/interview/${id}`);
+      setActiveSession(session);
+      setFilter("All");
+    } catch (err) {
+      setToast({ msg: err instanceof ApiError ? err.detail : "Could not load session", type: "error" });
+    }
   }
 
   const filteredQ = activeSession?.questions.filter(q =>
@@ -105,16 +143,22 @@ export default function InterviewPage() {
             <div className="form-group">
               <label className="form-label">Resume</label>
               <select className="form-input" value={form.resume_id} onChange={e => setForm(p=>({...p,resume_id:e.target.value}))}>
-                <option value="">Select...</option>
+                <option value="">{dataReady && resumes.length === 0 ? "No resumes yet..." : "Select..."}</option>
                 {resumes.map(r => <option key={r.id} value={r.id}>{r.filename.slice(0,28)}</option>)}
               </select>
+              {dataReady && resumes.length === 0 && (
+                <Link href="/resume" style={{ fontSize: "0.75rem", marginTop: "0.25rem" }}>Upload a resume →</Link>
+              )}
             </div>
             <div className="form-group">
               <label className="form-label">Job</label>
               <select className="form-input" value={form.job_id} onChange={e => setForm(p=>({...p,job_id:e.target.value}))}>
-                <option value="">Select...</option>
+                <option value="">{dataReady && jobs.length === 0 ? "No saved jobs yet..." : "Select..."}</option>
                 {jobs.map(j => <option key={j.id} value={j.id}>{j.title}</option>)}
               </select>
+              {dataReady && jobs.length === 0 && (
+                <Link href="/jobs" style={{ fontSize: "0.75rem", marginTop: "0.25rem" }}>Save a job description →</Link>
+              )}
             </div>
             <div className="form-group">
               <label className="form-label">Difficulty</label>
@@ -170,9 +214,13 @@ export default function InterviewPage() {
           )}
 
           {loading && (
-            <div className="card flex-center" style={{ flex: 1, flexDirection: "column", gap: "1rem" }}>
-              <span className="animate-spin" style={{ fontSize: "2rem", display: "inline-block" }}>⟳</span>
-              <p style={{ color: "var(--text-muted)" }}>AI is crafting your questions…</p>
+            <div style={{ flex: 1, display: "flex", flexDirection: "column", justifyContent: "center" }}>
+              <TaskProgressCard
+                title="Preparing Your Interview Session"
+                progress={taskState.progress}
+                message={taskState.message}
+                subtitle={`Crafting ${form.question_count} ${form.difficulty} questions`}
+              />
             </div>
           )}
 

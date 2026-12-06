@@ -8,6 +8,8 @@ import AppShell from "@/components/AppShell";
 import ScoreRing from "@/components/ScoreRing";
 import ProgressBar from "@/components/ProgressBar";
 import { api } from "@/lib/api";
+import { getMe } from "@/lib/auth";
+import { readCache, writeCache } from "@/lib/polling";
 import Link from "next/link";
 
 interface Stats {
@@ -53,45 +55,194 @@ const COMPONENT_LABELS: Record<string, [string, string]> = {
   experience_relevance:  ["Experience Relevance",  "20%"],
 };
 
+interface DashboardBundle {
+  stats: Stats;
+  analytics: Analytics;
+  activity: Activity;
+}
+
+const ONBOARDING_STEPS = [
+  {
+    step: "1",
+    title: "Upload your resume",
+    desc: "Drop a PDF or DOCX to extract your skills and structure automatically.",
+    href: "/resume",
+    cta: "Upload Resume",
+  },
+  {
+    step: "2",
+    title: "Add a target role",
+    desc: "Paste any job description to see your semantic ATS match score and gaps.",
+    href: "/jobs",
+    cta: "Add Job",
+  },
+  {
+    step: "3",
+    title: "Prep & tailor",
+    desc: "Generate role-specific interview questions and a tailored cover letter.",
+    href: "/interview",
+    cta: "Start Prep",
+  },
+];
+
 export default function DashboardPage() {
   const [stats, setStats] = useState<Stats | null>(null);
   const [analytics, setAnalytics] = useState<Analytics | null>(null);
   const [activity, setActivity] = useState<Activity | null>(null);
+  const [firstName, setFirstName] = useState<string>("");
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
+    let active = true;
+    const cached = readCache<DashboardBundle>("dashboard_bundle", 5 * 60_000);
+    if (cached) {
+      Promise.resolve().then(() => {
+        if (!active) return;
+        setStats(cached.stats);
+        setAnalytics(cached.analytics);
+        setActivity(cached.activity);
+        setLoading(false);
+      });
+    }
+
+    getMe()
+      .then((u) => {
+        if (active && u.full_name) {
+          setFirstName(u.full_name.trim().split(/\s+/)[0]);
+        }
+      })
+      .catch(() => {});
+
     Promise.all([
       api.get<Stats>("/dashboard/stats"),
       api.get<Analytics>("/dashboard/analytics?days=30"),
       api.get<Activity>("/dashboard/activity?limit=8"),
-    ]).then(([s, a, act]) => {
-      setStats(s);
-      setAnalytics(a);
-      setActivity(act);
-    }).catch(console.error).finally(() => setLoading(false));
+    ])
+      .then(([s, a, act]) => {
+        if (!active) return;
+        setStats(s);
+        setAnalytics(a);
+        setActivity(act);
+        setLoadError(null);
+        writeCache<DashboardBundle>("dashboard_bundle", { stats: s, analytics: a, activity: act });
+      })
+      .catch((err) => {
+        if (active && !cached) {
+          setLoadError(err instanceof Error ? err.message : "Could not load dashboard metrics.");
+        }
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
   }, []);
 
   if (loading) return (
     <AppShell>
-      <div style={{ display: "flex", flexDirection: "column", gap: "1.5rem" }}>
-        {[...Array(4)].map((_, i) => (
-          <div key={i} className="skeleton" style={{ height: "80px", borderRadius: "var(--radius-lg)" }} />
-        ))}
+      <div style={{ display: "flex", flexDirection: "column", gap: "2rem" }}>
+        <div>
+          <div className="skeleton" style={{ height: "32px", width: "260px", marginBottom: "0.5rem" }} />
+          <div className="skeleton" style={{ height: "18px", width: "220px" }} />
+        </div>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: "1rem" }}>
+          {[...Array(4)].map((_, i) => (
+            <div key={i} className="skeleton" style={{ height: "120px", borderRadius: "var(--radius-lg)" }} />
+          ))}
+        </div>
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 2fr", gap: "1rem" }}>
+          <div className="skeleton" style={{ height: "260px", borderRadius: "var(--radius-lg)" }} />
+          <div className="skeleton" style={{ height: "260px", borderRadius: "var(--radius-lg)" }} />
+        </div>
       </div>
     </AppShell>
   );
 
+  const isNewUser = stats?.total_resumes === 0;
+  const greeting = firstName
+    ? `${isNewUser ? "Welcome" : "Welcome back"}, ${firstName}`
+    : "Dashboard";
+
   return (
     <AppShell>
-      <div style={{ display: "flex", flexDirection: "column", gap: "2rem" }}>
+      <div className="animate-fade-in" style={{ display: "flex", flexDirection: "column", gap: "2rem" }}>
 
         {/* Header */}
-        <div>
-          <h1>Dashboard</h1>
-          <p style={{ color: "var(--text-muted)", marginTop: "0.25rem", fontSize: "0.875rem" }}>
-            Your resume performance at a glance
-          </p>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", gap: "1rem", flexWrap: "wrap" }}>
+          <div>
+            <h1>{greeting}</h1>
+            <p style={{ color: "var(--text-muted)", marginTop: "0.25rem", fontSize: "0.875rem" }}>
+              {isNewUser
+                ? "Let's get your first resume analyzed and matched to your target roles."
+                : "Your resume performance and application momentum at a glance"}
+            </p>
+          </div>
+          {!isNewUser && (
+            <Link href="/resume" className="btn btn-primary btn-sm">
+              + Upload Resume
+            </Link>
+          )}
         </div>
+
+        {loadError && (
+          <div className="card" style={{ borderColor: "rgba(220,38,38,0.35)", background: "rgba(220,38,38,0.05)" }}>
+            <p style={{ color: "var(--error)", fontSize: "0.875rem" }}>{loadError}</p>
+          </div>
+        )}
+
+        {isNewUser && (
+          <div className="card" style={{
+            background: "linear-gradient(135deg, var(--bg-card) 0%, var(--accent-soft) 100%)",
+            borderColor: "rgba(217,119,6,0.3)",
+          }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "1rem", gap: "1rem", flexWrap: "wrap" }}>
+              <div>
+                <h3 style={{ color: "var(--text-primary)" }}>Start your SmartHire workflow</h3>
+                <p style={{ fontSize: "0.8125rem", color: "var(--text-secondary)", marginTop: "0.2rem" }}>
+                  Three quick steps from raw resume to interview-ready application.
+                </p>
+              </div>
+              <Link href="/resume" className="btn btn-primary btn-sm">
+                Upload First Resume →
+              </Link>
+            </div>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))", gap: "0.875rem" }}>
+              {ONBOARDING_STEPS.map((item) => (
+                <Link key={item.step} href={item.href} style={{ textDecoration: "none" }}>
+                  <div style={{
+                    background: "var(--bg-card)",
+                    border: "1px solid var(--border)",
+                    borderRadius: "var(--radius-md)",
+                    padding: "0.875rem 1rem",
+                    height: "100%",
+                    display: "flex",
+                    flexDirection: "column",
+                    justifyContent: "space-between",
+                    gap: "0.5rem",
+                  }}>
+                    <div>
+                      <span className="badge badge-accent" style={{ marginBottom: "0.5rem" }}>
+                        Step {item.step}
+                      </span>
+                      <div style={{ fontWeight: 600, fontSize: "0.875rem", color: "var(--text-primary)" }}>
+                        {item.title}
+                      </div>
+                      <p style={{ fontSize: "0.75rem", color: "var(--text-muted)", marginTop: "0.25rem", lineHeight: 1.5 }}>
+                        {item.desc}
+                      </p>
+                    </div>
+                    <span style={{ fontSize: "0.75rem", fontWeight: 600, color: "var(--accent-hover)" }}>
+                      {item.cta} →
+                    </span>
+                  </div>
+                </Link>
+              ))}
+            </div>
+          </div>
+        )}
 
         {/* Stat Cards */}
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: "1rem" }}>

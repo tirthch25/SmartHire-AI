@@ -7,7 +7,7 @@ import { useEffect, useState, FormEvent } from "react";
 import AppShell from "@/components/AppShell";
 import Toast from "@/components/Toast";
 import { api, ApiError } from "@/lib/api";
-import { getMe, type User } from "@/lib/auth";
+import { getMe, setCachedUser, type User } from "@/lib/auth";
 
 interface DashboardStats {
   total_resumes: number; total_analyses: number;
@@ -51,6 +51,7 @@ export default function ProfilePage() {
       if (Object.keys(payload).length === 0) { setToast({ msg: "No changes to save", type: "info" }); return; }
       const updated = await api.put<User>("/auth/me", payload);
       setUser(updated);
+      setCachedUser(updated);
       setToast({ msg: "Profile updated!", type: "success" });
       setForm(f => ({ ...f, current_password: "", new_password: "" }));
     } catch (err) {

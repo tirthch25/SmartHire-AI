@@ -3,10 +3,13 @@
  * SmartHire AI — Cover Letter Generator Page
  * Select resume + job → choose tone + highlights → generate → edit → export PDF
  */
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import AppShell from "@/components/AppShell";
+import TaskProgressCard from "@/components/TaskProgressCard";
 import Toast from "@/components/Toast";
 import { api, ApiError } from "@/lib/api";
+import { isAbortError, pollTaskStatus } from "@/lib/polling";
 
 const TONES = ["professional", "confident", "enthusiastic", "formal"];
 
@@ -25,9 +28,16 @@ export default function CoverLetterPage() {
   const [letters, setLetters] = useState<LetterSummary[]>([]);
   const [activeLetter, setActiveLetter] = useState<Letter | null>(null);
   const [loading, setLoading] = useState(false);
+  const [dataReady, setDataReady] = useState(false);
+  const [taskState, setTaskState] = useState<{ progress: number; message: string }>({
+    progress: 10,
+    message: "Preparing cover letter prompt…",
+  });
+  const [revealedCount, setRevealedCount] = useState<number | null>(null);
   const [editing, setEditing] = useState(false);
   const [editContent, setEditContent] = useState("");
   const [toast, setToast] = useState<{ msg: string; type: "success"|"error"|"info" } | null>(null);
+  const pollAbortRef = useRef<AbortController | null>(null);
 
   const [form, setForm] = useState({
     resume_id: "", job_id: "", tone: "professional",
@@ -35,57 +45,121 @@ export default function CoverLetterPage() {
   });
 
   useEffect(() => {
-    api.get<{ items: Resume[] }>("/resume/list").then(d => setResumes((d.items ?? []).filter((r: Resume) => r.status === "completed")));
-    api.get<{ items: Job[] }>("/job/list").then(d => setJobs(d.items ?? []));
-    api.get<{ items: LetterSummary[] }>("/cover-letter/list").then(d => setLetters(d.items ?? []));
+    let active = true;
+    Promise.all([
+      api.get<{ items: Resume[] }>("/resume/list").then(d => {
+        if (active) setResumes((d.items ?? []).filter((r: Resume) => r.status === "completed"));
+      }),
+      api.get<{ items: Job[] }>("/job/list").then(d => {
+        if (active) setJobs(d.items ?? []);
+      }),
+      api.get<{ items: LetterSummary[] }>("/cover-letter/list").then(d => {
+        if (active) setLetters(d.items ?? []);
+      }),
+    ])
+      .catch(err => {
+        if (active) setToast({ msg: err instanceof ApiError ? err.detail : "Could not load cover letter workspace", type: "error" });
+      })
+      .finally(() => {
+        if (active) setDataReady(true);
+      });
+
+    return () => {
+      active = false;
+      pollAbortRef.current?.abort();
+    };
   }, []);
+
+  useEffect(() => {
+    if (!activeLetter || revealedCount === null) return;
+    if (revealedCount >= activeLetter.content.length) {
+      const doneTimer = setTimeout(() => setRevealedCount(null), 0);
+      return () => clearTimeout(doneTimer);
+    }
+
+    const step = Math.max(8, Math.ceil(activeLetter.content.length / 45));
+    const timer = setTimeout(() => {
+      setRevealedCount((prev) =>
+        prev === null ? null : Math.min(activeLetter.content.length, prev + step)
+      );
+    }, 24);
+
+    return () => clearTimeout(timer);
+  }, [activeLetter, revealedCount]);
 
   async function generate() {
     if (!form.resume_id || !form.job_id) {
       setToast({ msg: "Select a resume and job", type: "error" }); return;
     }
-    setLoading(true); setActiveLetter(null);
+    pollAbortRef.current?.abort();
+    const controller = new AbortController();
+    pollAbortRef.current = controller;
+
+    setLoading(true);
+    setActiveLetter(null);
+    setRevealedCount(null);
+    setEditing(false);
+    setTaskState({ progress: 10, message: "Analyzing resume highlights & job requirements…" });
     try {
       const highlights = form.highlights.split("\n").map(s=>s.trim()).filter(Boolean);
       const res = await api.post<{ letter_id: string; task_id: string }>("/cover-letter/generate", {
         resume_id: form.resume_id, job_id: form.job_id,
         tone: form.tone, word_limit: form.word_limit, highlights,
       });
-      let done = false;
-      while (!done) {
-        await new Promise(r => setTimeout(r, 2500));
-        const status = await api.get<{ state: string }>(`/cover-letter/status/${res.task_id}`);
-        if (status.state === "SUCCESS") {
-          const letter = await api.get<Letter>(`/cover-letter/${res.letter_id}`);
-          setActiveLetter(letter); setEditContent(letter.content);
-          setLetters(prev => [{ id: letter.id, tone: letter.tone, word_count: letter.word_count, created_at: letter.created_at }, ...prev]);
-          done = true;
-          setToast({ msg: "Cover letter generated!", type: "success" });
-        } else if (status.state === "FAILURE") {
-          setToast({ msg: "Generation failed", type: "error" }); done = true;
-        }
-      }
+      await pollTaskStatus(`/cover-letter/status/${res.task_id}`, {
+        signal: controller.signal,
+        onProgress: (progress, message) => {
+          setTaskState({
+            progress: Math.max(12, progress),
+            message: message || "Drafting tailored paragraphs…",
+          });
+        },
+      });
+      const letter = await api.get<Letter>(`/cover-letter/${res.letter_id}`);
+      setActiveLetter(letter);
+      setEditContent(letter.content);
+      setRevealedCount(0);
+      setLetters(prev => [{ id: letter.id, tone: letter.tone, word_count: letter.word_count, created_at: letter.created_at }, ...prev]);
+      setToast({ msg: "Cover letter ready!", type: "success" });
     } catch (err) {
-      setToast({ msg: err instanceof ApiError ? err.detail : "Error", type: "error" });
+      if (isAbortError(err)) return;
+      setToast({ msg: err instanceof Error ? err.message : "Could not generate cover letter", type: "error" });
     } finally { setLoading(false); }
   }
 
   async function saveEdits() {
     if (!activeLetter) return;
-    const updated = await api.put<Letter>(`/cover-letter/${activeLetter.id}`, { content: editContent });
-    setActiveLetter(updated); setEditing(false);
-    setToast({ msg: "Changes saved", type: "success" });
+    try {
+      const updated = await api.put<Letter>(`/cover-letter/${activeLetter.id}`, { content: editContent });
+      setActiveLetter(updated);
+      setRevealedCount(null);
+      setEditing(false);
+      setToast({ msg: "Changes saved", type: "success" });
+    } catch (err) {
+      setToast({ msg: err instanceof ApiError ? err.detail : "Failed to save edits", type: "error" });
+    }
   }
 
   async function exportPDF() {
     if (!activeLetter) return;
-    const res = await api.get<{ download_url: string }>(`/cover-letter/${activeLetter.id}/export`);
-    await api.download(res.download_url);
+    try {
+      const res = await api.get<{ download_url: string }>(`/cover-letter/${activeLetter.id}/export`);
+      await api.download(res.download_url);
+    } catch (err) {
+      setToast({ msg: err instanceof ApiError ? err.detail : "PDF export failed", type: "error" });
+    }
   }
 
   async function loadLetter(id: string) {
-    const letter = await api.get<Letter>(`/cover-letter/${id}`);
-    setActiveLetter(letter); setEditContent(letter.content); setEditing(false);
+    try {
+      const letter = await api.get<Letter>(`/cover-letter/${id}`);
+      setRevealedCount(null);
+      setActiveLetter(letter);
+      setEditContent(letter.content);
+      setEditing(false);
+    } catch (err) {
+      setToast({ msg: err instanceof ApiError ? err.detail : "Could not open letter", type: "error" });
+    }
   }
 
   return (
@@ -102,16 +176,22 @@ export default function CoverLetterPage() {
             <div className="form-group">
               <label className="form-label">Resume</label>
               <select className="form-input" value={form.resume_id} onChange={e=>setForm(p=>({...p,resume_id:e.target.value}))}>
-                <option value="">Select...</option>
+                <option value="">{dataReady && resumes.length === 0 ? "No resumes yet..." : "Select..."}</option>
                 {resumes.map(r => <option key={r.id} value={r.id}>{r.filename.slice(0,28)}</option>)}
               </select>
+              {dataReady && resumes.length === 0 && (
+                <Link href="/resume" style={{ fontSize: "0.75rem", marginTop: "0.25rem" }}>Upload a resume →</Link>
+              )}
             </div>
             <div className="form-group">
               <label className="form-label">Job</label>
               <select className="form-input" value={form.job_id} onChange={e=>setForm(p=>({...p,job_id:e.target.value}))}>
-                <option value="">Select...</option>
+                <option value="">{dataReady && jobs.length === 0 ? "No saved jobs yet..." : "Select..."}</option>
                 {jobs.map(j => <option key={j.id} value={j.id}>{j.title}</option>)}
               </select>
+              {dataReady && jobs.length === 0 && (
+                <Link href="/jobs" style={{ fontSize: "0.75rem", marginTop: "0.25rem" }}>Save a job description →</Link>
+              )}
             </div>
             <div className="form-group">
               <label className="form-label">Tone</label>
@@ -170,9 +250,13 @@ export default function CoverLetterPage() {
           )}
 
           {loading && (
-            <div className="card flex-center" style={{ flex: 1, flexDirection: "column", gap: "1rem" }}>
-              <span className="animate-spin" style={{ fontSize: "2rem", display: "inline-block" }}>⟳</span>
-              <p style={{ color: "var(--text-muted)" }}>AI is writing your cover letter…</p>
+            <div style={{ flex: 1, display: "flex", flexDirection: "column", justifyContent: "center" }}>
+              <TaskProgressCard
+                title="Writing Your Cover Letter"
+                progress={taskState.progress}
+                message={taskState.message}
+                subtitle={`Target length: ~${form.word_limit} words`}
+              />
             </div>
           )}
 
@@ -187,6 +271,11 @@ export default function CoverLetterPage() {
                   </span>
                 </div>
                 <div style={{ display: "flex", gap: "0.5rem" }}>
+                  {revealedCount !== null && !editing && (
+                    <button className="btn btn-ghost btn-sm" onClick={() => setRevealedCount(null)}>
+                      Show all
+                    </button>
+                  )}
                   {editing ? (
                     <>
                       <button className="btn btn-secondary btn-sm" onClick={() => { setEditing(false); setEditContent(activeLetter.content); }}>
@@ -196,7 +285,7 @@ export default function CoverLetterPage() {
                     </>
                   ) : (
                     <>
-                      <button className="btn btn-secondary btn-sm" onClick={() => setEditing(true)}>✏️ Edit</button>
+                      <button className="btn btn-secondary btn-sm" onClick={() => { setRevealedCount(null); setEditing(true); }}>✏️ Edit</button>
                       <button className="btn btn-primary btn-sm" onClick={exportPDF}>↓ PDF</button>
                     </>
                   )}
@@ -218,7 +307,9 @@ export default function CoverLetterPage() {
                   />
                 ) : (
                   <div style={{ fontSize: "0.9375rem", lineHeight: 1.8, color: "var(--text-primary)", whiteSpace: "pre-wrap" }}>
-                    {activeLetter.content}
+                    {revealedCount !== null
+                      ? activeLetter.content.slice(0, revealedCount)
+                      : activeLetter.content}
                   </div>
                 )}
               </div>
