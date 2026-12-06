@@ -108,8 +108,8 @@ Track your ATS score trends over time, see component-level averages, monitor imp
 </td>
 <td width="50%">
 
-### 🔒 Secure JWT Auth
-15-minute access tokens + 7-day refresh tokens stored in Redis. Rate limiting on all sensitive endpoints. CORS-protected API.
+### 🔒 Secure JWT Auth & Admin RBAC
+15-minute access tokens + 7-day refresh tokens stored in Redis. Rate limiting on sensitive endpoints, CORS protection, and a role-gated Admin Trends & User Management portal (`/admin`).
 
 </td>
 </tr>
@@ -132,7 +132,7 @@ Track your ATS score trends over time, see component-level averages, monitor imp
 │                   FastAPI Backend (Vercel)                       │
 │  ┌────────────────────────────────────────────────────────────┐ │
 │  │  /auth  /resume  /ats  /job  /interview  /cover-letter     │ │
-│  │                    /dashboard  /health                     │ │
+│  │                /dashboard  /admin  /health                 │ │
 │  └─────────────────────┬──────────────────────────────────────┘ │
 │                         │  Celery Task Queue  (Redis broker)    │
 │  ┌──────────────────────▼──────────────────────────────────────┐│
@@ -251,14 +251,15 @@ SmartHire-AI/
 │
 ├── 🐍 backend/
 │   ├── app/
-│   │   ├── api/v1/               # 7 REST routers
+│   │   ├── api/v1/               # 8 REST routers
 │   │   │   ├── auth.py           # Register / Login / Refresh
 │   │   │   ├── resume.py         # Upload / List / Delete
 │   │   │   ├── ats.py            # Analyze / Score
 │   │   │   ├── job.py            # Create / Match / Skill-Gap
 │   │   │   ├── interview.py      # Generate questions
 │   │   │   ├── cover_letter.py   # Generate / Export PDF
-│   │   │   └── dashboard.py      # Stats / Analytics / Activity
+│   │   │   ├── dashboard.py      # Stats / Analytics / Activity
+│   │   │   └── admin.py          # Platform trends & user management
 │   │   ├── core/                 # Config, DB, Redis, Blob, Security
 │   │   ├── models/               # SQLAlchemy ORM (6 models)
 │   │   ├── schemas/              # Pydantic schemas (6 modules)
@@ -274,7 +275,7 @@ SmartHire-AI/
 │   │   │   ├── pdf_export_service.py
 │   │   │   └── analytics_service.py
 │   │   └── workers/              # Celery app + 5 async tasks
-│   ├── alembic/                  # DB migrations (001–006)
+│   ├── alembic/                  # DB migrations (001–007)
 │   ├── tests/                    # CI smoke & config tests
 │   ├── Dockerfile
 │   ├── Dockerfile.vercel
@@ -282,7 +283,7 @@ SmartHire-AI/
 │
 ├── ⚛️  frontend/                  # Next.js 16 + React 19 + TypeScript
 │   ├── src/
-│   │   ├── app/                  # 8 Next.js App Router pages
+│   │   ├── app/                  # 9 Next.js App Router pages
 │   │   │   ├── page.tsx          # Landing / home
 │   │   │   ├── login/
 │   │   │   ├── dashboard/
@@ -290,14 +291,15 @@ SmartHire-AI/
 │   │   │   ├── jobs/
 │   │   │   ├── interview/
 │   │   │   ├── cover-letter/
-│   │   │   └── profile/          # Account settings & usage stats
+│   │   │   ├── profile/          # Account settings & usage stats
+│   │   │   └── admin/            # Role-gated admin trends & users
 │   │   ├── components/           # AppShell, Sidebar, Toast, ScoreRing…
 │   │   └── lib/                  # API client, auth helpers
 │   ├── Dockerfile
 │   └── package.json
 │
 ├── 🧪 tests/
-│   └── backend/                  # 6 pytest test suites
+│   └── backend/                  # 7 pytest test suites
 │
 ├── 📚 docs/                      # Architecture, API, DB Schema, Deployment, Setup Guide
 ├── 🔧 .github/workflows/         # CI + database migration and Vercel deployment
@@ -467,6 +469,9 @@ Full interactive docs at **`/api/docs`** (Swagger UI) · **`/api/redoc`** (ReDoc
 | `GET`  | `/api/v1/dashboard/stats` | Dashboard summary stats |
 | `GET`  | `/api/v1/dashboard/analytics` | Score trends + chart data |
 | `GET`  | `/api/v1/dashboard/activity` | Recent activity feed |
+| `GET`  | `/api/v1/admin/overview` | Platform-wide trends & metrics (admin only) |
+| `GET`  | `/api/v1/admin/users` | Paginated users & usage counts (admin only) |
+| `PATCH` | `/api/v1/admin/users/{id}` | Update user role or active status (admin only) |
 | `GET`  | `/health` | Service health check |
 
 > 🔒 All non-auth endpoints require: `Authorization: Bearer <access_token>`
@@ -506,6 +511,7 @@ pytest -m "not integration"
 | `test_job_match.py` | Semantic matching, skill overlap, skill gap |
 | `test_cover_letter.py` | Generation, tone customization, PDF export |
 | `test_dashboard.py` | Stats aggregation, analytics trends, activity feed |
+| `test_admin.py` | Admin RBAC enforcement, platform trends, user management |
 
 ---
 
@@ -535,6 +541,7 @@ Create a Supabase project, use its Session Pooler connection URL as `DATABASE_UR
 | `BLOB_READ_WRITE_TOKEN` | GitHub Secrets + Vercel | Private Vercel Blob storage & CI backend test environment |
 | `SECRET_KEY` | Vercel Env Vars | Backend JWT signing (min 32 characters) |
 | `REDIS_URL`, `CELERY_BROKER_URL`, `CELERY_RESULT_BACKEND` | Vercel Env Vars | Managed Redis (e.g. Upstash TLS on DB `0` with `ssl_cert_reqs=CERT_REQUIRED`) |
+| `ADMIN_EMAILS` | Vercel Env Vars | Optional comma-separated emails granted admin access |
 
 ---
 
