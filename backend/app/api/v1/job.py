@@ -13,7 +13,9 @@ Route ordering note: static paths (/list, /match, /skill-gap) MUST be
 registered before wildcard /{job_id} routes to avoid 422 on UUID parsing.
 """
 
+import asyncio
 import uuid
+from typing import Optional
 
 import structlog
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status
@@ -21,6 +23,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
+from app.core.redis_client import cache_get, cache_set
 from app.core.security import get_current_user_id
 from app.models.job import Job
 from app.models.resume import Resume
@@ -28,9 +31,12 @@ from app.schemas.job import (
     JobCreate,
     JobMatchResponse,
     JobResponse,
+    JobSuggestionsResponse,
     JobSummary,
     PaginatedJobs,
+    QuickJobCreate,
     SkillGapResponse,
+    SuggestedRole,
 )
 
 logger = structlog.get_logger(__name__)
@@ -138,6 +144,121 @@ async def create_job(
 
     logger.info("Job created", job_id=str(job.id), title=body.title, user_id=user_id)
     return JobResponse.model_validate(job)
+
+
+@router.post(
+    "/quick-role",
+    response_model=JobResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Create a benchmark job directly from a role title",
+)
+async def create_quick_role(
+    body: QuickJobCreate,
+    background_tasks: BackgroundTasks,
+    user_id: str = Depends(get_current_user_id),
+    db: AsyncSession = Depends(get_db),
+) -> JobResponse:
+    """
+    Create a saved job benchmark from just a job title (using AI to draft the JD
+    using the candidate's resume context when available).
+    """
+    resume_parsed = None
+    if body.resume_id:
+        resume = await _get_resume_or_404(db, str(body.resume_id), user_id)
+        resume_parsed = resume.parsed_data
+
+    from app.services.resume_parser import resume_parser
+
+    description = await asyncio.to_thread(
+        resume_parser.draft_job_description,
+        body.title,
+        body.company,
+        resume_parsed,
+    )
+
+    job = Job(
+        id=uuid.uuid4(),
+        user_id=user_id,
+        title=body.title,
+        company=body.company,
+        description=description,
+    )
+    db.add(job)
+    await db.flush()
+    await db.refresh(job)
+
+    background_tasks.add_task(
+        _parse_job_in_background,
+        str(job.id),
+        description,
+    )
+
+    logger.info("Quick role job created", job_id=str(job.id), title=body.title, user_id=user_id)
+    return JobResponse.model_validate(job)
+
+
+@router.get(
+    "/suggestions",
+    response_model=JobSuggestionsResponse,
+    summary="Suggest target job roles inferred from the user's parsed resume",
+)
+async def get_job_suggestions(
+    resume_id: Optional[uuid.UUID] = Query(None, description="Specific parsed resume UUID"),
+    user_id: str = Depends(get_current_user_id),
+    db: AsyncSession = Depends(get_db),
+) -> JobSuggestionsResponse:
+    """
+    Inspect the user's parsed resume and suggest likely target roles
+    ("Are you looking for roles like these?") with ready-to-score benchmark descriptions.
+    """
+    if resume_id:
+        resume = await _get_resume_or_404(db, str(resume_id), user_id)
+    else:
+        latest_res = await db.execute(
+            select(Resume)
+            .where(Resume.user_id == user_id, Resume.status == "completed")
+            .order_by(Resume.created_at.desc())
+            .limit(1)
+        )
+        resume = latest_res.scalar_one_or_none()
+        if not resume:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="No parsed resume found. Upload and process a resume first.",
+            )
+
+    if resume.status != "completed" or not resume.parsed_data:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Resume is still processing. Please try again in a moment.",
+        )
+
+    cache_key = f"job_suggestions:{user_id}:{resume.id}"
+    cached = await cache_get(cache_key)
+    if isinstance(cached, dict) and cached.get("suggestions"):
+        return JobSuggestionsResponse(**cached)
+
+    from app.services.resume_parser import resume_parser
+
+    parsed_data = resume.parsed_data or {}
+    inferred_skills = [str(s).strip() for s in (parsed_data.get("skills") or []) if s][:14]
+
+    generated = await asyncio.to_thread(
+        resume_parser.suggest_target_roles,
+        parsed_data,
+        resume.raw_text or "",
+    )
+
+    payload = {
+        "resume_id": str(resume.id),
+        "resume_filename": resume.filename,
+        "candidate_headline": generated.get("candidate_headline", "Candidate Profile"),
+        "inferred_skills": inferred_skills,
+        "suggestions": [SuggestedRole(**item).model_dump() for item in generated.get("suggestions", [])],
+    }
+
+    await cache_set(cache_key, payload, ttl=3600)
+    return JobSuggestionsResponse(**payload)
 
 
 @router.get(

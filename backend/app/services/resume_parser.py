@@ -118,6 +118,47 @@ JOB DESCRIPTION:
 {jd_text}
 """
 
+ROLE_SUGGESTIONS_PROMPT = """
+You are an expert AI career advisor. Given a candidate's parsed resume profile below, infer what target job roles they are most likely looking for and create realistic target benchmarks to evaluate their resume against.
+
+Return ONLY a valid JSON object (no markdown, no explanation):
+
+{
+  "candidate_headline": "Short 4-8 word summary of the candidate's profile",
+  "suggestions": [
+    {
+      "title": "Specific Target Job Title",
+      "seniority": "Entry-Level | Mid-Level | Senior | Lead",
+      "match_reason": "1 concise sentence explaining why this fits their resume",
+      "required_skills": ["skill1", "skill2", "skill3", "skill4", "skill5", "skill6"],
+      "sample_description": "A realistic 90-130 word job description covering role summary, key responsibilities, and required technical/domain skills."
+    }
+  ]
+}
+
+Rules:
+- Provide 3 to 4 distinct, realistic roles aligned with the candidate's skills, projects, experience, and education.
+- Vary slightly between closest-fit role and natural stretch/adjacent roles so the user can choose.
+- Each sample_description must be rich enough (at least 80 words) for realistic ATS keyword & skill scoring.
+- Base suggestions directly on the candidate profile below.
+
+CANDIDATE PROFILE:
+{profile_json}
+"""
+
+QUICK_JD_PROMPT = """
+You are an expert technical recruiter. Write a clear, realistic job description for the requested role title so a candidate can benchmark their resume against market expectations.
+
+Return ONLY a valid JSON object (no markdown, no explanation):
+{
+  "description": "A 100-150 word realistic job description covering responsibilities, required skills, tools, and qualifications for this role."
+}
+
+Role Title: {title}
+Company: {company}
+Candidate Context (optional): {context}
+"""
+
 
 class ResumeParser:
     """
@@ -221,6 +262,193 @@ class ResumeParser:
         )
 
         return data
+
+    def suggest_target_roles(self, parsed_data: dict, raw_text: str = "") -> dict:
+        """
+        Infer likely target job roles and benchmark job descriptions directly from a parsed resume.
+        Falls back deterministically if Gemini is unavailable or rate-limited.
+        """
+        compact_profile = {
+            "summary": parsed_data.get("summary"),
+            "skills": (parsed_data.get("skills") or [])[:35],
+            "experience": [
+                {
+                    "title": exp.get("title"),
+                    "company": exp.get("company"),
+                    "duration": exp.get("duration"),
+                    "achievements": (exp.get("achievements") or [])[:3],
+                }
+                for exp in (parsed_data.get("experience") or [])[:4]
+                if isinstance(exp, dict)
+            ],
+            "projects": [
+                {
+                    "name": proj.get("name"),
+                    "technologies": (proj.get("technologies") or [])[:6],
+                }
+                for proj in (parsed_data.get("projects") or [])[:4]
+                if isinstance(proj, dict)
+            ],
+            "education": (parsed_data.get("education") or [])[:2],
+        }
+        if not compact_profile["skills"] and raw_text:
+            compact_profile["excerpt"] = raw_text[:1500]
+
+        try:
+            prompt = ROLE_SUGGESTIONS_PROMPT.replace(
+                "{profile_json}", json.dumps(compact_profile, ensure_ascii=False)
+            )
+            data = self._call_gemini(prompt)
+            suggestions = []
+            for item in (data.get("suggestions") or [])[:4]:
+                if not isinstance(item, dict) or not item.get("title"):
+                    continue
+                desc = str(item.get("sample_description") or "").strip()
+                skills = [str(s).strip() for s in (item.get("required_skills") or []) if s][:10]
+                if len(desc) < 50:
+                    desc = (
+                        f"We are hiring a {item['title']} to design, build, and scale high-impact "
+                        f"systems and workflows. Key requirements include hands-on experience with "
+                        f"{', '.join(skills) or 'modern software engineering practices'}, collaborative "
+                        f"problem solving, automated testing, and delivering reliable production features."
+                    )
+                suggestions.append(
+                    {
+                        "title": str(item["title"]).strip()[:255],
+                        "seniority": str(item.get("seniority") or "Mid-Level").strip(),
+                        "match_reason": str(
+                            item.get("match_reason") or "Aligned with the skills and projects on your resume."
+                        ).strip(),
+                        "required_skills": skills,
+                        "sample_description": desc,
+                    }
+                )
+            if suggestions:
+                return {
+                    "candidate_headline": str(
+                        data.get("candidate_headline") or "Candidate Resume Profile"
+                    ).strip(),
+                    "suggestions": suggestions,
+                }
+        except Exception as exc:
+            logger.warning("Gemini role suggestion failed; using deterministic fallback", error=str(exc))
+
+        return self._fallback_role_suggestions(parsed_data)
+
+    def draft_job_description(
+        self, title: str, company: str | None = None, parsed_data: dict | None = None
+    ) -> str:
+        """Generate a realistic job description for a user-supplied role title."""
+        skills_hint = ", ".join((parsed_data or {}).get("skills", [])[:12])
+        try:
+            prompt = (
+                QUICK_JD_PROMPT.replace("{title}", title.strip())
+                .replace("{company}", (company or "Hiring Company").strip())
+                .replace("{context}", skills_hint or "General industry role")
+            )
+            data = self._call_gemini(prompt)
+            desc = str(data.get("description") or "").strip()
+            if len(desc) >= 50:
+                return desc
+        except Exception as exc:
+            logger.warning("Gemini quick JD generation failed; using template", title=title, error=str(exc))
+
+        company_phrase = f" at {company.strip()}" if company and company.strip() else ""
+        focus_skills = skills_hint or "relevant industry tools, problem-solving, and cross-functional collaboration"
+        return (
+            f"We are seeking a motivated {title.strip()}{company_phrase} to contribute to core team deliverables, "
+            f"architecture, and continuous improvement. The ideal candidate brings practical expertise in "
+            f"{focus_skills}, strong communication skills, ownership from design through production delivery, "
+            f"and a track record of building reliable, measurable solutions."
+        )
+
+    @staticmethod
+    def _fallback_role_suggestions(parsed_data: dict) -> dict:
+        """Deterministic role inference from parsed resume fields when Gemini is unavailable."""
+        skills = [str(s).strip() for s in (parsed_data.get("skills") or []) if s]
+        exp_titles = [
+            str(e.get("title")).strip()
+            for e in (parsed_data.get("experience") or [])
+            if isinstance(e, dict) and e.get("title")
+        ]
+        skills_lower = {s.lower() for s in skills}
+        primary_skills = skills[:6] or ["Problem Solving", "Software Development", "Team Collaboration", "Git"]
+
+        headline_skills = ", ".join(primary_skills[:3])
+        headline = f"{exp_titles[0]} ({headline_skills})" if exp_titles else f"Specialist in {headline_skills}"
+
+        suggestions = []
+        seen_titles: set[str] = set()
+
+        def add_role(title: str, seniority: str, reason: str, req_skills: list[str]) -> None:
+            key = title.lower()
+            if key in seen_titles or len(suggestions) >= 4:
+                return
+            seen_titles.add(key)
+            skills_str = ", ".join(req_skills)
+            suggestions.append(
+                {
+                    "title": title,
+                    "seniority": seniority,
+                    "match_reason": reason,
+                    "required_skills": req_skills,
+                    "sample_description": (
+                        f"We are looking for a {title} ({seniority}) to build, maintain, and improve "
+                        f"production solutions with a focus on {skills_str}. You will collaborate with "
+                        f"cross-functional engineers and stakeholders, write clean maintainable code, "
+                        f"participate in reviews, and deliver measurable user impact."
+                    ),
+                }
+            )
+
+        if exp_titles:
+            add_role(
+                exp_titles[0],
+                "Mid-Level",
+                f"Directly matches your experience as {exp_titles[0]} and core resume skills.",
+                primary_skills,
+            )
+
+        if skills_lower & {"python", "fastapi", "django", "node.js", "postgresql", "sql", "docker", "redis"}:
+            add_role(
+                "Backend Software Engineer",
+                "Mid-Level",
+                "Strong overlap with your backend languages, APIs, and database experience.",
+                [s for s in skills if s.lower() in {"python", "fastapi", "django", "node.js", "postgresql", "sql", "docker", "redis", "rest", "api"}][:6]
+                or primary_skills,
+            )
+
+        if skills_lower & {"react", "next.js", "typescript", "javascript", "tailwind", "html", "css"}:
+            add_role(
+                "Full-Stack Engineer",
+                "Mid-Level",
+                "Combines your frontend framework skills with application and API development.",
+                primary_skills,
+            )
+
+        if skills_lower & {"machine learning", "pytorch", "tensorflow", "llm", "nlp", "pandas", "scikit-learn", "ai"}:
+            add_role(
+                "AI / Machine Learning Engineer",
+                "Mid-Level",
+                "Aligned with your AI, data processing, and applied ML skillset.",
+                primary_skills,
+            )
+
+        if len(suggestions) < 3:
+            add_role(
+                "Software Engineer",
+                "Entry to Mid-Level",
+                "Matches your core technical skills, projects, and educational background.",
+                primary_skills,
+            )
+            add_role(
+                "Associate Solutions Engineer",
+                "Mid-Level",
+                "Leverages your technical toolkit alongside product and systems problem-solving.",
+                primary_skills,
+            )
+
+        return {"candidate_headline": headline, "suggestions": suggestions}
 
     @staticmethod
     def _normalize_resume_data(data: dict) -> dict:

@@ -16,6 +16,31 @@ class JobCreate(BaseModel):
     description: str = Field(min_length=50, max_length=50000)
 
 
+class QuickJobCreate(BaseModel):
+    """Create a benchmark job directly from a role title (AI drafts the JD)."""
+    title: str = Field(min_length=2, max_length=255, strip_whitespace=True)
+    company: Optional[str] = Field(None, max_length=255)
+    resume_id: Optional[uuid.UUID] = None
+
+
+class SuggestedRole(BaseModel):
+    """Target job role inferred from the candidate's resume."""
+    title: str
+    seniority: str
+    match_reason: str
+    required_skills: List[str] = []
+    sample_description: str
+
+
+class JobSuggestionsResponse(BaseModel):
+    """AI-inferred target roles and resume summary for Job Match."""
+    resume_id: uuid.UUID
+    resume_filename: str
+    candidate_headline: str
+    inferred_skills: List[str] = []
+    suggestions: List[SuggestedRole] = []
+
+
 class JobResponse(BaseModel):
     """Full job record returned from API."""
     id: uuid.UUID
