@@ -90,3 +90,114 @@ def test_draft_job_description_fallback(monkeypatch):
     )
     assert "Platform Engineer" in desc
     assert len(desc) >= 50
+
+
+async def test_phase1_v2_endpoints_require_auth():
+    """Job URL importer and Resume Tailor routes must reject unauthenticated callers."""
+    import uuid
+    from app.main import app
+
+    rid = str(uuid.uuid4())
+    jid = str(uuid.uuid4())
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        imp = await ac.post("/api/v1/job/import-url", json={"url": "https://example.com/job"})
+        tailor = await ac.post(f"/api/v1/resume/{rid}/tailor", json={"job_id": jid})
+        preview = await ac.post(f"/api/v1/resume/{rid}/tailor/preview-score", json={"job_id": jid})
+        export = await ac.post(f"/api/v1/resume/{rid}/tailor/export", json={})
+
+    assert imp.status_code in (401, 403)
+    assert tailor.status_code in (401, 403)
+    assert preview.status_code in (401, 403)
+    assert export.status_code in (401, 403)
+
+
+def test_job_url_importer_blocks_ssrf_and_parses_json_ld():
+    """URL importer must reject private/loopback hosts and extract Schema.org JobPosting cleanly."""
+    import pytest
+    from app.services.job_url_importer import extract_job_from_html, validate_public_http_url
+
+    for bad in (
+        "http://127.0.0.1:8000/secret",
+        "http://localhost/admin",
+        "http://169.254.169.254/latest/meta-data/",
+        "ftp://example.com/job",
+        "https://user:pass@example.com/job",
+    ):
+        with pytest.raises(ValueError):
+            validate_public_http_url(bad)
+
+    sample_html = """
+    <html>
+      <head>
+        <title>Ignored Title</title>
+        <script type="application/ld+json">
+          {
+            "@context": "https://schema.org/",
+            "@type": "JobPosting",
+            "title": "Senior Python Engineer",
+            "hiringOrganization": {"@type": "Organization", "name": "Acme Labs"},
+            "description": "<p>Build scalable APIs using Python, FastAPI, PostgreSQL, Redis, and Docker across distributed services.</p>"
+          }
+        </script>
+      </head>
+      <body>Fallback text</body>
+    </html>
+    """
+    extracted = extract_job_from_html(sample_html, "https://boards.greenhouse.io/acme/jobs/123")
+    assert extracted["title"] == "Senior Python Engineer"
+    assert extracted["company"] == "Acme Labs"
+    assert "FastAPI" in (extracted["description"] or "")
+
+
+def test_resume_tailor_simulation_and_pdf_export():
+    """Tailor simulation should improve/score cleanly and render a valid PDF even with XML chars."""
+    from app.services.pdf_export_service import PDFExportService
+    from app.services.resume_tailor import ResumeTailorService
+
+    resume_parsed = {
+        "name": "Alex & Co",
+        "email": "alex@example.com",
+        "summary": "Developer building internal scripts.",
+        "skills": ["Python", "SQL"],
+        "experience": [
+            {
+                "title": "Software Engineer",
+                "company": "R&D Corp",
+                "start_date": "2022",
+                "end_date": "Present",
+                "achievements": ["Maintained backend endpoints"],
+            }
+        ],
+    }
+    job_parsed = {
+        "title": "Backend Engineer",
+        "company": "Acme",
+        "required_skills": ["Python", "FastAPI", "PostgreSQL", "Docker"],
+        "tech_stack": ["FastAPI", "Redis"],
+        "key_responsibilities": ["Build REST APIs and microservices"],
+    }
+
+    svc = ResumeTailorService()
+    plan = svc._fallback_tailor_plan(resume_parsed, job_parsed, ["FastAPI", "PostgreSQL", "Docker"])
+    assert plan["tailored_summary"]
+    assert len(plan["bullet_rewrites"]) >= 1
+
+    sim = svc.simulate_tailored_score(
+        resume_parsed=resume_parsed,
+        resume_text="Developer building internal scripts. Python SQL Software Engineer",
+        job_parsed=job_parsed,
+        tailored_summary=plan["tailored_summary"],
+        accepted_bullets=plan["bullet_rewrites"],
+        added_skills=plan["skills_to_highlight"],
+    )
+    assert sim["projected_score"] >= sim["baseline_score"]
+    assert sim["score_delta"] >= 0
+
+    pdf_bytes = PDFExportService().build_tailored_resume_pdf(
+        resume_parsed=resume_parsed,
+        tailored_summary=plan["tailored_summary"],
+        accepted_bullets=plan["bullet_rewrites"],
+        added_skills=["FastAPI & Docker"],
+    )
+    assert pdf_bytes.startswith(b"%PDF-")
+    assert len(pdf_bytes) > 500

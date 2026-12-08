@@ -33,6 +33,8 @@ from app.schemas.job import (
     JobResponse,
     JobSuggestionsResponse,
     JobSummary,
+    JobUrlImportRequest,
+    JobUrlImportResponse,
     PaginatedJobs,
     QuickJobCreate,
     SkillGapResponse,
@@ -201,6 +203,40 @@ async def create_quick_role(
 
     logger.info("Quick role job created", job_id=str(job.id), title=body.title, user_id=user_id)
     return JobResponse.model_validate(job)
+
+
+@router.post(
+    "/import-url",
+    response_model=JobUrlImportResponse,
+    summary="Import job title, company, and description from a public job URL",
+)
+async def import_job_url(
+    body: JobUrlImportRequest,
+    user_id: str = Depends(get_current_user_id),
+) -> JobUrlImportResponse:
+    """
+    Fetch a public job posting URL cleanly (blocking internal/private networks)
+    and return extracted title, company, and description.
+    """
+    import httpx
+
+    from app.services.job_url_importer import import_job_from_url
+
+    try:
+        extracted = await import_job_from_url(body.url)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(exc),
+        ) from exc
+    except httpx.HTTPError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Could not connect to that job URL. Please paste the job description instead.",
+        ) from exc
+
+    logger.info("Job URL imported", source_url=extracted["source_url"], user_id=user_id)
+    return JobUrlImportResponse(**extracted)
 
 
 @router.get(

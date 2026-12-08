@@ -16,7 +16,9 @@ routes, otherwise FastAPI will greedily match the wildcard first and
 return 422 Unprocessable Entity for the static paths.
 """
 
+import asyncio
 import uuid
+from urllib.parse import quote
 
 import structlog
 from fastapi import (
@@ -48,6 +50,11 @@ from app.schemas.resume import (
     ResumeResponse,
     ResumeSummary,
     ResumeUploadResponse,
+    TailorExportRequest,
+    TailorPreviewRequest,
+    TailorPreviewResponse,
+    TailorRequest,
+    TailorResponse,
     TaskStatusResponse,
 )
 from app.workers.celery_app import celery_app
@@ -348,13 +355,186 @@ async def download_resume_file(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Could not download resume",
         ) from e
-    from urllib.parse import quote
     filename = quote(resume.filename or "resume.pdf")
     return Response(
         content=data,
         media_type="application/pdf",
         headers={
             "Content-Disposition": f"attachment; filename*=UTF-8''{filename}",
+            "Cache-Control": "private, no-store",
+        },
+    )
+
+
+@router.post(
+    "/{resume_id}/tailor",
+    response_model=TailorResponse,
+    summary="Generate AI resume rewrite suggestions for a target job",
+)
+async def tailor_resume_for_job(
+    resume_id: uuid.UUID,
+    body: TailorRequest,
+    user_id: str = Depends(get_current_user_id),
+    db: AsyncSession = Depends(get_db),
+) -> TailorResponse:
+    """
+    Analyze a parsed resume against a saved job and generate a tailored summary,
+    upgraded experience bullets, highlighted skills, and baseline vs projected ATS score.
+    """
+    from app.core.redis_client import cache_get, cache_set
+    from app.models.job import Job
+    from app.services.resume_tailor import resume_tailor_service
+
+    resume = await _get_resume_or_404(db, str(resume_id), user_id)
+    if resume.status != "completed" or not resume.parsed_data:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Resume must finish processing before tailoring.",
+        )
+
+    job_res = await db.execute(
+        select(Job).where(Job.id == str(body.job_id), Job.user_id == user_id)
+    )
+    job = job_res.scalar_one_or_none()
+    if not job:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Job not found")
+
+    cache_key = f"cache:tailor:{user_id}:{resume_id}:{body.job_id}"
+    cached = await cache_get(cache_key)
+    if isinstance(cached, dict) and cached.get("bullet_rewrites") is not None:
+        return TailorResponse(**cached)
+
+    job_parsed = job.parsed_data or {
+        "title": job.title,
+        "company": job.company,
+        "required_skills": job.required_skills or [],
+        "tech_stack": [],
+        "nice_to_have_skills": [],
+    }
+
+    baseline_sim = resume_tailor_service.simulate_tailored_score(
+        resume_parsed=resume.parsed_data,
+        resume_text=resume.raw_text or "",
+        job_parsed=job_parsed,
+    )
+
+    plan = await asyncio.to_thread(
+        resume_tailor_service.generate_tailor_plan,
+        resume.parsed_data,
+        job_parsed,
+        baseline_sim.get("missing_keywords", []),
+        job.required_skills or [],
+    )
+
+    projected_sim = resume_tailor_service.simulate_tailored_score(
+        resume_parsed=resume.parsed_data,
+        resume_text=resume.raw_text or "",
+        job_parsed=job_parsed,
+        tailored_summary=plan.get("tailored_summary"),
+        accepted_bullets=plan.get("bullet_rewrites"),
+        added_skills=plan.get("skills_to_highlight"),
+    )
+
+    payload = {
+        "resume_id": str(resume.id),
+        "job_id": str(job.id),
+        "job_title": job.title,
+        "company": job.company,
+        "baseline_score": baseline_sim["baseline_score"],
+        "projected_score": projected_sim["projected_score"],
+        "tailored_summary": plan.get("tailored_summary", ""),
+        "bullet_rewrites": plan.get("bullet_rewrites", []),
+        "skills_to_highlight": plan.get("skills_to_highlight", []),
+        "matched_keywords": baseline_sim.get("matched_keywords", []),
+        "missing_keywords": baseline_sim.get("missing_keywords", []),
+    }
+
+    await cache_set(cache_key, payload, ttl=900)
+    return TailorResponse(**payload)
+
+
+@router.post(
+    "/{resume_id}/tailor/preview-score",
+    response_model=TailorPreviewResponse,
+    summary="Live-simulate ATS score with user-accepted resume rewrites",
+)
+async def preview_tailored_ats_score(
+    resume_id: uuid.UUID,
+    body: TailorPreviewRequest,
+    user_id: str = Depends(get_current_user_id),
+    db: AsyncSession = Depends(get_db),
+) -> TailorPreviewResponse:
+    """Instant local recalculation of ATS score components as edits are toggled."""
+    from app.models.job import Job
+    from app.services.resume_tailor import resume_tailor_service
+
+    resume = await _get_resume_or_404(db, str(resume_id), user_id)
+    if not resume.parsed_data:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Resume must finish processing before score preview.",
+        )
+
+    job_res = await db.execute(
+        select(Job).where(Job.id == str(body.job_id), Job.user_id == user_id)
+    )
+    job = job_res.scalar_one_or_none()
+    if not job:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Job not found")
+
+    job_parsed = job.parsed_data or {
+        "title": job.title,
+        "company": job.company,
+        "required_skills": job.required_skills or [],
+        "tech_stack": [],
+        "nice_to_have_skills": [],
+    }
+
+    sim = resume_tailor_service.simulate_tailored_score(
+        resume_parsed=resume.parsed_data,
+        resume_text=resume.raw_text or "",
+        job_parsed=job_parsed,
+        tailored_summary=body.tailored_summary,
+        accepted_bullets=[b.model_dump() for b in body.accepted_bullets],
+        added_skills=body.added_skills,
+    )
+    return TailorPreviewResponse(**sim)
+
+
+@router.post(
+    "/{resume_id}/tailor/export",
+    summary="Download a tailored, ATS-ready PDF resume",
+)
+async def export_tailored_resume(
+    resume_id: uuid.UUID,
+    body: TailorExportRequest,
+    user_id: str = Depends(get_current_user_id),
+    db: AsyncSession = Depends(get_db),
+) -> Response:
+    """Generate and stream back an ATS-friendly single-column tailored PDF resume."""
+    from app.services.pdf_export_service import pdf_export_service
+
+    resume = await _get_resume_or_404(db, str(resume_id), user_id)
+    if not resume.parsed_data:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Resume must finish processing before export.",
+        )
+
+    pdf_bytes = pdf_export_service.build_tailored_resume_pdf(
+        resume_parsed=resume.parsed_data,
+        tailored_summary=body.tailored_summary,
+        accepted_bullets=[b.model_dump() for b in body.accepted_bullets],
+        added_skills=body.added_skills,
+    )
+
+    base_name = (resume.filename or "resume").rsplit(".", 1)[0]
+    safe_filename = quote(f"{base_name}-tailored.pdf")
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f"attachment; filename*=UTF-8''{safe_filename}",
             "Cache-Control": "private, no-store",
         },
     )

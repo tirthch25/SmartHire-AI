@@ -8,8 +8,9 @@ import { FormEvent, Suspense, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import Link from "next/link";
 import AppShell from "@/components/AppShell";
-import ScoreRing from "@/components/ScoreRing";
 import ProgressBar from "@/components/ProgressBar";
+import ResumeTailorPanel from "@/components/ResumeTailorPanel";
+import ScoreRing from "@/components/ScoreRing";
 import TaskProgressCard from "@/components/TaskProgressCard";
 import Toast from "@/components/Toast";
 import { api, ApiError } from "@/lib/api";
@@ -85,6 +86,8 @@ function JobsContent() {
 
   const [quickRoleTitle, setQuickRoleTitle] = useState("");
   const [creatingQuickRole, setCreatingQuickRole] = useState(false);
+  const [jobUrl, setJobUrl] = useState("");
+  const [importingUrl, setImportingUrl] = useState(false);
 
   const [atsResult, setAtsResult] = useState<ATSResult | null>(null);
   const [loading, setLoading] = useState(false);
@@ -287,6 +290,46 @@ function JobsContent() {
     }
   }
 
+  async function handleImportUrl(e: FormEvent) {
+    e.preventDefault();
+    const url = jobUrl.trim();
+    if (!url) {
+      setToast({ msg: "Paste a job posting URL first", type: "error" }); return;
+    }
+    setImportingUrl(true);
+    try {
+      const imported = await api.post<{
+        title: string;
+        company?: string | null;
+        description: string;
+        source_url: string;
+      }>("/job/import-url", { url });
+
+      const created = await api.post<Job>("/job/create", {
+        title: imported.title,
+        company: imported.company || undefined,
+        description: imported.description,
+      });
+      invalidateJobsCache();
+      setJobs(prev => [created, ...prev]);
+      setSelectedJob(created.id);
+      setJobUrl("");
+
+      if (selectedResume) {
+        setToast({ msg: `Imported "${created.title}"! Running ATS match…`, type: "success" });
+        await runAnalysisForPair(selectedResume, created.id);
+      } else {
+        setToast({ msg: `Imported "${created.title}"!`, type: "success" });
+      }
+    } catch (err) {
+      const detail = err instanceof ApiError ? err.detail : "Could not import from URL";
+      setToast({ msg: detail, type: "error" });
+      setShowAdd(true);
+    } finally {
+      setImportingUrl(false);
+    }
+  }
+
   async function saveJob() {
     if (!newJob.title.trim() || newJob.description.trim().length < 50) {
       setToast({ msg: "Title and description (min 50 chars) required", type: "error" }); return;
@@ -483,9 +526,39 @@ function JobsContent() {
               <button
                 type="submit"
                 className="btn btn-primary btn-sm"
-                disabled={creatingQuickRole || loading || !quickRoleTitle.trim()}
+                disabled={creatingQuickRole || loading || importingUrl || !quickRoleTitle.trim()}
               >
                 {creatingQuickRole ? "Generating…" : "Match Role →"}
+              </button>
+            </form>
+
+            {/* Import directly from a public job URL */}
+            <form
+              onSubmit={handleImportUrl}
+              style={{
+                display: "flex",
+                gap: "0.75rem",
+                alignItems: "center",
+                flexWrap: "wrap",
+              }}
+            >
+              <span style={{ fontSize: "0.8125rem", color: "var(--text-muted)" }}>
+                Have a link?
+              </span>
+              <input
+                type="url"
+                className="form-input"
+                style={{ flex: 1, minWidth: "220px" }}
+                placeholder="Paste job posting URL (Greenhouse, Lever, Ashby, company careers page...)"
+                value={jobUrl}
+                onChange={e => setJobUrl(e.target.value)}
+              />
+              <button
+                type="submit"
+                className="btn btn-secondary btn-sm"
+                disabled={importingUrl || loading || !jobUrl.trim()}
+              >
+                {importingUrl ? "Importing…" : "Import URL & Match →"}
               </button>
             </form>
           </div>
@@ -617,6 +690,15 @@ function JobsContent() {
                     ))}
                   </ul>
                 </div>
+              )}
+
+              {/* AI Resume Tailor Copilot + Tailored PDF Export */}
+              {selectedResume && selectedJob && (
+                <ResumeTailorPanel
+                  resumeId={selectedResume}
+                  jobId={selectedJob}
+                  onNotify={(msg, type) => setToast({ msg, type })}
+                />
               )}
             </div>
           )}

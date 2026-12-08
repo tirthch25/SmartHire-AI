@@ -23,6 +23,19 @@ class QuickJobCreate(BaseModel):
     resume_id: Optional[uuid.UUID] = None
 
 
+class JobUrlImportRequest(BaseModel):
+    """Request body for importing a public job posting URL."""
+    url: str = Field(min_length=8, max_length=2048, strip_whitespace=True)
+
+
+class JobUrlImportResponse(BaseModel):
+    """Extracted job posting fields ready to save and score."""
+    title: str
+    company: Optional[str] = None
+    description: str
+    source_url: str
+
+
 class SuggestedRole(BaseModel):
     """Target job role inferred from the candidate's resume."""
     title: str

@@ -121,16 +121,25 @@ async function request<T>(
   return json as T;
 }
 
-async function download(path: string, retry = true): Promise<void> {
+async function download(
+  path: string,
+  options: { method?: "GET" | "POST"; body?: unknown } = {},
+  retry = true
+): Promise<void> {
   const token = getAccessToken();
+  const headers: Record<string, string> = {};
+  if (token) headers.Authorization = `Bearer ${token}`;
+  if (options.body !== undefined) headers["Content-Type"] = "application/json";
+
   const res = await fetch(`${BASE_URL}${path}`, {
-    method: "GET",
-    headers: token ? { Authorization: `Bearer ${token}` } : {},
+    method: options.method ?? "GET",
+    headers,
+    body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
   });
 
   if (res.status === 401 && retry) {
     const newToken = await refreshAccessToken();
-    if (newToken) return download(path, false);
+    if (newToken) return download(path, options, false);
     clearTokens();
     window.location.href = "/login";
     throw new ApiError(401, "Session expired. Please log in again.");
@@ -184,7 +193,10 @@ export const api = {
   upload: <T>(path: string, formData: FormData) =>
     request<T>(path, { method: "POST", body: formData }),
 
-  download,
+  download: (path: string) => download(path),
+
+  downloadPost: (path: string, body?: unknown) =>
+    download(path, { method: "POST", body }),
 };
 
 export { setTokens, clearTokens, getAccessToken };

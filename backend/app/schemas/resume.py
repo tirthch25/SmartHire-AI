@@ -107,3 +107,61 @@ class TaskStatusResponse(BaseModel):
     progress: Optional[int] = None
     message: Optional[str] = None
     result: Optional[Dict[str, Any]] = None
+
+
+class TailorBulletRewrite(BaseModel):
+    """AI-suggested bullet rewrite grounded in an experience/project item."""
+    id: str
+    role_title: str
+    company: Optional[str] = None
+    original_bullet: str
+    rewritten_bullet: str
+    added_keywords: List[str] = []
+    reason: str
+
+
+class TailorAcceptBullet(BaseModel):
+    """Bullet edit accepted by the user for score preview or PDF export."""
+    role_title: str
+    original_bullet: str = ""
+    rewritten_bullet: str
+
+
+class TailorRequest(BaseModel):
+    job_id: uuid.UUID
+
+
+class TailorResponse(BaseModel):
+    resume_id: uuid.UUID
+    job_id: uuid.UUID
+    job_title: str
+    company: Optional[str] = None
+    baseline_score: float
+    projected_score: float
+    tailored_summary: str
+    bullet_rewrites: List[TailorBulletRewrite] = []
+    skills_to_highlight: List[str] = []
+    matched_keywords: List[str] = []
+    missing_keywords: List[str] = []
+
+
+class TailorPreviewRequest(BaseModel):
+    job_id: uuid.UUID
+    tailored_summary: Optional[str] = None
+    accepted_bullets: List[TailorAcceptBullet] = []
+    added_skills: List[str] = []
+
+
+class TailorPreviewResponse(BaseModel):
+    baseline_score: float
+    projected_score: float
+    score_delta: float
+    components: Dict[str, Dict[str, float]]
+    matched_keywords: List[str] = []
+    missing_keywords: List[str] = []
+
+
+class TailorExportRequest(BaseModel):
+    tailored_summary: Optional[str] = None
+    accepted_bullets: List[TailorAcceptBullet] = []
+    added_skills: List[str] = []
