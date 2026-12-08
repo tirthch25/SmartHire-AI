@@ -13,13 +13,14 @@ import copy
 import uuid
 
 import structlog
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import flag_modified
 
 from app.core.database import get_db
 from app.core.security import get_current_user_id
+from app.core.task_runner import dispatch_background_task, get_task_status_response
 from app.models.interview_session import InterviewSession
 from app.models.job import Job
 from app.models.resume import Resume
@@ -35,7 +36,10 @@ from app.schemas.interview import (
 )
 from app.schemas.resume import TaskStatusResponse
 from app.workers.celery_app import celery_app
-from app.workers.tasks import generate_interview_questions_task
+from app.workers.tasks import (
+    generate_interview_questions_task,
+    run_generate_interview_questions,
+)
 
 logger = structlog.get_logger(__name__)
 
@@ -72,6 +76,7 @@ async def _get_session_or_404(
 )
 async def generate_questions(
     body: InterviewSessionCreate,
+    background_tasks: BackgroundTasks,
     user_id: str = Depends(get_current_user_id),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
@@ -124,31 +129,36 @@ async def generate_questions(
     await db.flush()
     await db.refresh(session)
 
-    # Dispatch Celery task
-    task = generate_interview_questions_task.delay(
-        session_id=str(session.id),
-        resume_id=str(body.resume_id),
-        job_id=str(body.job_id),
-        focus_areas=body.focus_areas,
-        difficulty=body.difficulty,
-        question_count=body.question_count,
+    # Dispatch Celery task (falls back to in-process execution if Redis is unavailable)
+    task_id = dispatch_background_task(
+        celery_task=generate_interview_questions_task,
+        local_runner=run_generate_interview_questions,
+        background_tasks=background_tasks,
+        kwargs={
+            "session_id": str(session.id),
+            "resume_id": str(body.resume_id),
+            "job_id": str(body.job_id),
+            "focus_areas": body.focus_areas,
+            "difficulty": body.difficulty,
+            "question_count": body.question_count,
+        },
     )
 
-    session.celery_task_id = task.id
+    session.celery_task_id = task_id
     await db.flush()
 
     logger.info(
         "Interview generation task dispatched",
         session_id=str(session.id),
-        task_id=task.id,
+        task_id=task_id,
         user_id=user_id,
     )
 
     return {
         "session_id": str(session.id),
-        "task_id": task.id,
+        "task_id": task_id,
         "status": "pending",
-        "message": f"Generating {body.question_count} interview questions. Poll /interview/status/{task.id}",
+        "message": f"Generating {body.question_count} interview questions. Poll /interview/status/{task_id}",
     }
 
 
@@ -162,35 +172,13 @@ async def get_task_status(
     user_id: str = Depends(get_current_user_id),
 ) -> TaskStatusResponse:
     """Poll Celery task status for interview question generation."""
-    task_result = celery_app.AsyncResult(task_id)
-    state = task_result.state
-    meta = task_result.info or {}
-
-    if state == "PENDING":
-        return TaskStatusResponse(task_id=task_id, state="PENDING", progress=0, message="Queued...")
-    elif state == "PROGRESS":
-        return TaskStatusResponse(
-            task_id=task_id,
-            state="PROGRESS",
-            progress=meta.get("progress", 0),
-            message=meta.get("message", "Generating questions..."),
-        )
-    elif state == "SUCCESS":
-        return TaskStatusResponse(
-            task_id=task_id,
-            state="SUCCESS",
-            progress=100,
-            message="Questions generated",
-            result=meta if isinstance(meta, dict) else {},
-        )
-    elif state == "FAILURE":
-        return TaskStatusResponse(
-            task_id=task_id,
-            state="FAILURE",
-            progress=0,
-            message=str(task_result.result) or "Generation failed",
-        )
-    return TaskStatusResponse(task_id=task_id, state=state, progress=0)
+    return get_task_status_response(
+        task_id=task_id,
+        celery_app=celery_app,
+        default_progress_msg="Generating questions...",
+        default_success_msg="Questions generated",
+        default_failure_msg="Generation failed",
+    )
 
 
 # ── /list MUST come before /{session_id} wildcard to avoid UUID-parse 422 ──────

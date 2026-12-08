@@ -44,6 +44,9 @@ celery_app.conf.update(
     # Task execution limits
     task_soft_time_limit=settings.CELERY_TASK_SOFT_TIME_LIMIT,
     task_time_limit=settings.CELERY_TASK_TIME_LIMIT,
+    # Reduce idle Redis polling frequency (saves free-tier Redis commands)
+    broker_transport_options={"polling_interval": 10.0},
+    worker_enable_remote_control=False,
     # Worker settings
     worker_concurrency=settings.CELERY_CONCURRENCY,
     worker_prefetch_multiplier=1,   # Process one task at a time (AI tasks are memory-heavy)

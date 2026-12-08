@@ -23,6 +23,7 @@ from urllib.parse import quote
 import structlog
 from fastapi import (
     APIRouter,
+    BackgroundTasks,
     Depends,
     File,
     HTTPException,
@@ -43,6 +44,7 @@ from app.core.blob_client import (
 from app.core.database import get_db
 from app.core.rate_limiter import RATE_LIMIT_UPLOAD, limiter
 from app.core.security import get_current_user_id
+from app.core.task_runner import dispatch_background_task, get_task_status_response
 from app.models.resume import Resume
 from app.schemas.resume import (
     DownloadUrlResponse,
@@ -58,7 +60,7 @@ from app.schemas.resume import (
     TaskStatusResponse,
 )
 from app.workers.celery_app import celery_app
-from app.workers.tasks import process_resume_upload
+from app.workers.tasks import process_resume_upload, run_process_resume_upload
 
 logger = structlog.get_logger(__name__)
 
@@ -97,6 +99,7 @@ async def _get_resume_or_404(
 @limiter.limit(RATE_LIMIT_UPLOAD)
 async def upload_resume(
     request: Request,
+    background_tasks: BackgroundTasks,
     file: UploadFile = File(..., description="PDF file, max 10 MB"),
     user_id: str = Depends(get_current_user_id),
     db: AsyncSession = Depends(get_db),
@@ -167,9 +170,14 @@ async def upload_resume(
     await db.flush()
     await db.refresh(resume)
 
-    # Dispatch Celery task
-    task = process_resume_upload.delay(str(resume.id))
-    resume.celery_task_id = task.id
+    # Dispatch Celery task (automatically falls back to BackgroundTasks if Redis is unavailable)
+    task_id = dispatch_background_task(
+        celery_task=process_resume_upload,
+        local_runner=run_process_resume_upload,
+        background_tasks=background_tasks,
+        args=(str(resume.id),),
+    )
+    resume.celery_task_id = task_id
     await db.flush()
 
     from app.services.analytics_service import analytics_service
@@ -178,7 +186,7 @@ async def upload_resume(
     logger.info(
         "Resume upload accepted",
         resume_id=str(resume.id),
-        task_id=task.id,
+        task_id=task_id,
         user_id=user_id,
         filename=safe_filename,
         size_kb=file_size // 1024,
@@ -186,7 +194,7 @@ async def upload_resume(
 
     return ResumeUploadResponse(
         resume_id=resume.id,
-        task_id=task.id,
+        task_id=task_id,
         status="pending",
         message="Resume uploaded successfully. Processing has started.",
     )
@@ -245,36 +253,13 @@ async def get_task_status(
     user_id: str = Depends(get_current_user_id),
 ) -> TaskStatusResponse:
     """Poll the status of an async resume processing task."""
-    task_result = celery_app.AsyncResult(task_id)
-    state = task_result.state
-    meta = task_result.info or {}
-
-    if state == "PENDING":
-        return TaskStatusResponse(task_id=task_id, state="PENDING", progress=0, message="Waiting to start...")
-    elif state == "PROGRESS":
-        return TaskStatusResponse(
-            task_id=task_id,
-            state="PROGRESS",
-            progress=meta.get("progress", 0),
-            message=meta.get("message", "Processing..."),
-        )
-    elif state == "SUCCESS":
-        return TaskStatusResponse(
-            task_id=task_id,
-            state="SUCCESS",
-            progress=100,
-            message="Complete",
-            result=meta if isinstance(meta, dict) else {},
-        )
-    elif state == "FAILURE":
-        return TaskStatusResponse(
-            task_id=task_id,
-            state="FAILURE",
-            progress=0,
-            message=str(meta) if meta else "Task failed",
-        )
-    else:
-        return TaskStatusResponse(task_id=task_id, state=state, progress=0, message=str(meta))
+    return get_task_status_response(
+        task_id=task_id,
+        celery_app=celery_app,
+        default_progress_msg="Processing...",
+        default_success_msg="Complete",
+        default_failure_msg="Task failed",
+    )
 
 
 # ── Wildcard /{resume_id} routes — must come LAST ─────────────────────────────

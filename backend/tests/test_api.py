@@ -318,3 +318,38 @@ def test_cover_letter_stream_tokens_fallback(monkeypatch):
     assert len(chunks) >= 2
     assert "Jordan Lee" in joined
     assert "Backend Engineer" in joined
+
+
+def test_task_runner_falls_back_when_redis_unavailable(monkeypatch):
+    """dispatch_background_task must schedule local fallback cleanly if Celery/Redis raises."""
+    from fastapi import BackgroundTasks
+    from app.core import task_runner
+
+    class BrokenTask:
+        name = "broken"
+
+        @staticmethod
+        def delay(*_args, **_kwargs):
+            raise RuntimeError("max requests limit exceeded")
+
+    def sample_runner(val: str, progress_cb=None, task_id=None):
+        progress_cb(50, f"Working on {val}")
+        return {"ok": True, "val": val, "task_id": task_id}
+
+    monkeypatch.setattr("app.core.redis_client._redis_client", object())
+    monkeypatch.setattr(task_runner, "_broker_unhealthy_until", 0.0)
+    bg = BackgroundTasks()
+    tid = task_runner.dispatch_background_task(
+        celery_task=BrokenTask(),
+        local_runner=sample_runner,
+        background_tasks=bg,
+        args=("resume-123",),
+    )
+    assert tid
+    assert len(bg.tasks) == 1
+    bg.tasks[0].func(*bg.tasks[0].args, **bg.tasks[0].kwargs)
+
+    status = task_runner.get_task_status_response(tid, celery_app=None)
+    assert status.state == "SUCCESS"
+    assert status.progress == 100
+    assert status.result == {"ok": True, "val": "resume-123", "task_id": tid}

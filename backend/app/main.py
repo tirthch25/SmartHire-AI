@@ -13,6 +13,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
 from redis.exceptions import ConnectionError as RedisConnectionError
+from redis.exceptions import RedisError
 from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
 
@@ -144,6 +145,7 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
 
 
 @app.exception_handler(RedisConnectionError)
+@app.exception_handler(RedisError)
 @app.exception_handler(ConnectionError)
 async def redis_connection_error_handler(request: Request, exc: Exception):
     """Return 503 when Redis (or any connection) is unavailable — avoids 500."""

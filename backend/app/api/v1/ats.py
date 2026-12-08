@@ -13,12 +13,21 @@ import uuid
 from typing import Optional
 
 import structlog
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    HTTPException,
+    Query,
+    Response,
+    status,
+)
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
 from app.core.security import get_current_user_id
+from app.core.task_runner import dispatch_background_task, get_task_status_response
 from app.models.analysis import ATSAnalysis
 from app.models.job import Job
 from app.models.resume import Resume
@@ -33,7 +42,11 @@ from app.schemas.analysis import (
 )
 from app.schemas.resume import TaskStatusResponse
 from app.workers.celery_app import celery_app
-from app.workers.tasks import generate_ats_analysis
+from app.workers.tasks import (
+    generate_ats_analysis,
+    run_export_pdf_report,
+    run_generate_ats_analysis,
+)
 
 logger = structlog.get_logger(__name__)
 
@@ -110,6 +123,7 @@ def _build_analysis_response(analysis: ATSAnalysis) -> ATSAnalysisResponse:
 )
 async def trigger_ats_analysis(
     body: ATSAnalysisCreate,
+    background_tasks: BackgroundTasks,
     user_id: str = Depends(get_current_user_id),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
@@ -148,23 +162,24 @@ async def trigger_ats_analysis(
     if not job:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Job not found")
 
-    # Dispatch Celery task
-    task = generate_ats_analysis.delay(
-        str(body.resume_id),
-        str(body.job_id),
-        user_id,
+    # Dispatch Celery task (falls back to in-process execution if Redis is unavailable)
+    task_id = dispatch_background_task(
+        celery_task=generate_ats_analysis,
+        local_runner=run_generate_ats_analysis,
+        background_tasks=background_tasks,
+        args=(str(body.resume_id), str(body.job_id), user_id),
     )
 
     logger.info(
         "ATS analysis triggered",
         resume_id=str(body.resume_id),
         job_id=str(body.job_id),
-        task_id=task.id,
+        task_id=task_id,
         user_id=user_id,
     )
 
     return {
-        "task_id": task.id,
+        "task_id": task_id,
         "resume_id": str(body.resume_id),
         "job_id": str(body.job_id),
         "status": "pending",
@@ -182,35 +197,13 @@ async def get_task_status(
     user_id: str = Depends(get_current_user_id),
 ) -> TaskStatusResponse:
     """Poll the status of an ATS analysis Celery task."""
-    task_result = celery_app.AsyncResult(task_id)
-    state = task_result.state
-    meta = task_result.info or {}
-
-    if state == "PENDING":
-        return TaskStatusResponse(task_id=task_id, state="PENDING", progress=0, message="Queued...")
-    elif state == "PROGRESS":
-        return TaskStatusResponse(
-            task_id=task_id,
-            state="PROGRESS",
-            progress=meta.get("progress", 0),
-            message=meta.get("message", "Analyzing..."),
-        )
-    elif state == "SUCCESS":
-        return TaskStatusResponse(
-            task_id=task_id,
-            state="SUCCESS",
-            progress=100,
-            message="Analysis complete",
-            result=meta if isinstance(meta, dict) else {},
-        )
-    elif state == "FAILURE":
-        return TaskStatusResponse(
-            task_id=task_id,
-            state="FAILURE",
-            progress=0,
-            message=str(task_result.result) or "Analysis failed",
-        )
-    return TaskStatusResponse(task_id=task_id, state=state, progress=0)
+    return get_task_status_response(
+        task_id=task_id,
+        celery_app=celery_app,
+        default_progress_msg="Analyzing...",
+        default_success_msg="Analysis complete",
+        default_failure_msg="Analysis failed",
+    )
 
 
 @router.get(
@@ -300,6 +293,7 @@ async def list_ats_history(
 )
 async def export_ats_report(
     analysis_id: uuid.UUID,
+    background_tasks: BackgroundTasks,
     user_id: str = Depends(get_current_user_id),
     db: AsyncSession = Depends(get_db),
 ) -> ExportUrlResponse:
@@ -321,13 +315,18 @@ async def export_ats_report(
 
     # Dispatch export task
     from app.workers.tasks import export_pdf_report_task
-    task = export_pdf_report_task.delay(str(analysis_id), user_id)
+    task_id = dispatch_background_task(
+        celery_task=export_pdf_report_task,
+        local_runner=run_export_pdf_report,
+        background_tasks=background_tasks,
+        args=(str(analysis_id), user_id),
+    )
 
-    logger.info("ATS PDF export task dispatched", analysis_id=str(analysis_id), task_id=task.id)
+    logger.info("ATS PDF export task dispatched", analysis_id=str(analysis_id), task_id=task_id)
 
     # Return task_id so client can poll
     return ExportUrlResponse(
-        download_url=f"/ats/status/{task.id}",
+        download_url=f"/ats/status/{task_id}",
         expires_in=0,
     )
 

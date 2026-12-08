@@ -17,7 +17,15 @@ import uuid
 from queue import Empty, SimpleQueue
 
 import structlog
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    HTTPException,
+    Query,
+    Response,
+    status,
+)
 from fastapi.responses import StreamingResponse
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -25,6 +33,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.blob_client import download_bytes
 from app.core.database import get_db
 from app.core.security import get_current_user_id
+from app.core.task_runner import dispatch_background_task, get_task_status_response
 from app.models.cover_letter import CoverLetter
 from app.models.job import Job
 from app.models.resume import Resume
@@ -38,7 +47,7 @@ from app.schemas.cover_letter import (
 )
 from app.schemas.resume import TaskStatusResponse
 from app.workers.celery_app import celery_app
-from app.workers.tasks import generate_cover_letter_task
+from app.workers.tasks import generate_cover_letter_task, run_generate_cover_letter
 
 logger = structlog.get_logger(__name__)
 
@@ -93,6 +102,7 @@ def _letter_to_response(letter: CoverLetter) -> CoverLetterResponse:
 )
 async def generate_cover_letter(
     body: CoverLetterCreate,
+    background_tasks: BackgroundTasks,
     user_id: str = Depends(get_current_user_id),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
@@ -145,32 +155,37 @@ async def generate_cover_letter(
     await db.flush()
     await db.refresh(letter)
 
-    # Dispatch Celery task
-    task = generate_cover_letter_task.delay(
-        letter_id=str(letter.id),
-        resume_id=str(body.resume_id),
-        job_id=str(body.job_id),
-        user_id=user_id,
-        tone=body.tone,
-        highlights=body.highlights,
-        word_limit=body.word_limit,
+    # Dispatch Celery task (falls back to in-process execution if Redis is unavailable)
+    task_id = dispatch_background_task(
+        celery_task=generate_cover_letter_task,
+        local_runner=run_generate_cover_letter,
+        background_tasks=background_tasks,
+        kwargs={
+            "letter_id": str(letter.id),
+            "resume_id": str(body.resume_id),
+            "job_id": str(body.job_id),
+            "user_id": user_id,
+            "tone": body.tone,
+            "highlights": body.highlights,
+            "word_limit": body.word_limit,
+        },
     )
 
-    letter.celery_task_id = task.id
+    letter.celery_task_id = task_id
     await db.flush()
 
     logger.info(
         "Cover letter generation dispatched",
         letter_id=str(letter.id),
-        task_id=task.id,
+        task_id=task_id,
         user_id=user_id,
     )
 
     return {
         "letter_id": str(letter.id),
-        "task_id": task.id,
+        "task_id": task_id,
         "status": "pending",
-        "message": f"Cover letter generation started. Poll /cover-letter/status/{task.id}",
+        "message": f"Cover letter generation started. Poll /cover-letter/status/{task_id}",
     }
 
 
@@ -308,35 +323,13 @@ async def get_task_status(
     user_id: str = Depends(get_current_user_id),
 ) -> TaskStatusResponse:
     """Poll the status of a cover letter generation Celery task."""
-    task_result = celery_app.AsyncResult(task_id)
-    state = task_result.state
-    meta = task_result.info or {}
-
-    if state == "PENDING":
-        return TaskStatusResponse(task_id=task_id, state="PENDING", progress=0, message="Queued...")
-    elif state == "PROGRESS":
-        return TaskStatusResponse(
-            task_id=task_id,
-            state="PROGRESS",
-            progress=meta.get("progress", 0),
-            message=meta.get("message", "Writing cover letter..."),
-        )
-    elif state == "SUCCESS":
-        return TaskStatusResponse(
-            task_id=task_id,
-            state="SUCCESS",
-            progress=100,
-            message="Cover letter ready",
-            result=meta if isinstance(meta, dict) else {},
-        )
-    elif state == "FAILURE":
-        return TaskStatusResponse(
-            task_id=task_id,
-            state="FAILURE",
-            progress=0,
-            message=str(task_result.result) or "Generation failed",
-        )
-    return TaskStatusResponse(task_id=task_id, state=state, progress=0)
+    return get_task_status_response(
+        task_id=task_id,
+        celery_app=celery_app,
+        default_progress_msg="Writing cover letter...",
+        default_success_msg="Cover letter ready",
+        default_failure_msg="Generation failed",
+    )
 
 
 @router.get(
