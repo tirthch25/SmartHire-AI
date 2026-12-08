@@ -253,9 +253,9 @@ SmartHire-AI/
 │   ├── app/
 │   │   ├── api/v1/               # 8 REST routers
 │   │   │   ├── auth.py           # Register / Login / Refresh
-│   │   │   ├── resume.py         # Upload / List / Delete
+│   │   │   ├── resume.py         # Upload / List / Delete / Tailor & Export PDF
 │   │   │   ├── ats.py            # Analyze / Score
-│   │   │   ├── job.py            # Create / Quick-Role / Suggestions / Match / Skill-Gap
+│   │   │   ├── job.py            # Create / Quick-Role / Import-URL / Suggestions / Match / Skill-Gap
 │   │   │   ├── interview.py      # Generate questions
 │   │   │   ├── cover_letter.py   # Generate / Export PDF
 │   │   │   ├── dashboard.py      # Overview / Stats / Analytics / Activity
@@ -263,12 +263,14 @@ SmartHire-AI/
 │   │   ├── core/                 # Config, DB, Redis, Rate Limiter, Blob, Security
 │   │   ├── models/               # SQLAlchemy ORM (6 models)
 │   │   ├── schemas/              # Pydantic schemas (6 modules)
-│   │   ├── services/             # 10 AI service modules
+│   │   ├── services/             # 12 AI & utility service modules
 │   │   │   ├── pdf_parser.py
 │   │   │   ├── resume_parser.py
+│   │   │   ├── resume_tailor.py
 │   │   │   ├── ats_scorer.py
 │   │   │   ├── embedding_service.py
 │   │   │   ├── job_matcher.py
+│   │   │   ├── job_url_importer.py
 │   │   │   ├── skill_gap_analyzer.py
 │   │   │   ├── interview_generator.py
 │   │   │   ├── cover_letter_generator.py
@@ -294,7 +296,7 @@ SmartHire-AI/
 │   │   │   ├── cover-letter/
 │   │   │   ├── profile/          # Account settings & usage stats
 │   │   │   └── admin/            # Role-gated admin trends & users
-│   │   ├── components/           # AppShell, Sidebar, Toast, ScoreRing, ProgressBar, TaskProgressCard
+│   │   ├── components/           # AppShell, Sidebar, Toast, ScoreRing, ProgressBar, TaskProgressCard, ResumeTailorPanel
 │   │   └── lib/                  # api.ts, auth.ts, cache.ts, polling.ts, workspace.ts
 │   ├── Dockerfile
 │   ├── next.config.ts
@@ -304,7 +306,7 @@ SmartHire-AI/
 │   └── backend/                  # 7 pytest test suites
 │
 ├── 📚 docs/                      # Architecture, API, DB Schema, Deployment, Setup Guide
-├── 🔧 .github/workflows/         # CI + database migration and Vercel deployment
+├── 🔧 .github/workflows/         # CI, database migration, Vercel deploy & tag auto-releases
 ├── 🐳 docker-compose.yml
 ├── ▲ vercel.json                 # Vercel Services (frontend, backend, Celery daemon)
 ├── frontend/.env.example         # safe Next.js client configuration template
@@ -453,6 +455,9 @@ Full interactive docs at **`/api/docs`** (Swagger UI) · **`/api/redoc`** (ReDoc
 | `GET`  | `/api/v1/resume/{id}` | Get resume metadata & parsed data |
 | `DELETE` | `/api/v1/resume/{id}` | Delete a resume |
 | `GET`  | `/api/v1/resume/{id}/download` | Authenticated download route for private PDF |
+| `POST` | `/api/v1/resume/{id}/tailor` | Generate AI summary, bullet rewrites & skills to highlight |
+| `POST` | `/api/v1/resume/{id}/tailor/preview-score` | Live-simulate updated ATS score as edits are toggled |
+| `POST` | `/api/v1/resume/{id}/tailor/export` | Export tailored ATS-friendly resume PDF |
 | `POST` | `/api/v1/ats/analyze` | Trigger ATS scoring (→ Celery) |
 | `GET`  | `/api/v1/ats/score/{resume_id}` | Fetch latest ATS score breakdown |
 | `GET`  | `/api/v1/ats/status/{task_id}` | Poll Celery task status |
@@ -460,6 +465,7 @@ Full interactive docs at **`/api/docs`** (Swagger UI) · **`/api/redoc`** (ReDoc
 | `GET`  | `/api/v1/ats/export/{analysis_id}` | Export ATS report as PDF |
 | `POST` | `/api/v1/job/create` | Save a job description |
 | `POST` | `/api/v1/job/quick-role` | Create benchmark JD from a role title (AI-drafted) |
+| `POST` | `/api/v1/job/import-url` | Import job title, company & JD from a public job URL |
 | `GET`  | `/api/v1/job/suggestions` | Suggest target roles inferred from parsed resume |
 | `GET`  | `/api/v1/job/list` | List saved jobs |
 | `DELETE` | `/api/v1/job/{job_id}` | Delete a job |
@@ -546,6 +552,17 @@ Create a Supabase project, use its Session Pooler connection URL as `DATABASE_UR
 | `SECRET_KEY` | Vercel Env Vars | Backend JWT signing (min 32 characters) |
 | `REDIS_URL`, `CELERY_BROKER_URL`, `CELERY_RESULT_BACKEND` | Vercel Env Vars | Managed Redis (e.g. Upstash TLS on DB `0` with `ssl_cert_reqs=CERT_REQUIRED`) |
 | `ADMIN_EMAILS` | Vercel Env Vars | Optional comma-separated emails granted admin access |
+
+### 🏷️ Releases & Versioning
+
+GitHub Releases follow semantic tags (`v1.0.0`, `v2.0.0`, `v2.1.0`, …) and are automated by [`.github/workflows/release.yml`](.github/workflows/release.yml):
+
+```bash
+git tag -a v2.1.0 -m "SmartHire AI v2.1.0"
+git push origin v2.1.0
+```
+
+Pushing any `v*` tag automatically publishes a formatted GitHub Release with generated release notes.
 
 ---
 
