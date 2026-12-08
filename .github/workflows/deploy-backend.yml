@@ -60,4 +60,15 @@ jobs:
         run: |
           npm install --global vercel
           vercel pull --yes --environment=production --token="$VERCEL_TOKEN"
+          for repo in backend daemon.celery; do
+            vercel vcr image ls "$repo" --limit 100 --json --token="$VERCEL_TOKEN" | python3 -c '
+          import json, subprocess, sys
+          data = json.load(sys.stdin)
+          imgs = sorted(data.get("images", []), key=lambda i: i.get("createdAt", ""), reverse=True)
+          for img in imgs[10:]:
+              img_id = img["id"]
+              print("Pruning", sys.argv[1], img_id)
+              subprocess.run(["vercel", "vcr", "image", "delete", sys.argv[1], img_id, "--yes", f"--token={sys.argv[2]}"], check=False)
+          ' "$repo" "$VERCEL_TOKEN" || true
+          done
           vercel deploy --prod --yes --token="$VERCEL_TOKEN"
