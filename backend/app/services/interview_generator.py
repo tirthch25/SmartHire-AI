@@ -171,6 +171,7 @@ class InterviewGenerator:
                     max_output_tokens=4096,
                     response_mime_type="application/json",
                 ),
+                request_options={"timeout": 35},
             )
 
             raw = response.text.strip()

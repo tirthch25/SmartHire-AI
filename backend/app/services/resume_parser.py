@@ -220,7 +220,11 @@ class ResumeParser:
 
         logger.info("Extracting resume entities with Gemini", text_length=len(truncated))
 
-        data = self._call_gemini(prompt)
+        try:
+            data = self._call_gemini(prompt, max_output_tokens=3072, timeout=40)
+        except Exception as exc:
+            logger.warning("Gemini resume extraction failed; using heuristic fallback", error=str(exc))
+            data = self._fallback_resume_entities(raw_text)
 
         # Normalize and sanitize
         data = self._normalize_resume_data(data)
@@ -249,7 +253,12 @@ class ResumeParser:
 
         logger.info("Extracting job entities with Gemini", text_length=len(truncated))
 
-        data = self._call_gemini(prompt)
+        try:
+            data = self._call_gemini(prompt, max_output_tokens=2048, timeout=35)
+        except Exception as exc:
+            logger.warning("Gemini job extraction failed; using heuristic fallback", error=str(exc))
+            data = self._fallback_job_entities(jd_text)
+
         data = self._normalize_job_data(data)
 
         logger.info(
@@ -446,6 +455,50 @@ class ResumeParser:
             )
 
         return {"candidate_headline": headline, "suggestions": suggestions}
+
+    @staticmethod
+    def _fallback_resume_entities(raw_text: str) -> dict:
+        """Heuristic entity extraction fallback if Gemini times out or is unavailable."""
+        lines = [ln.strip() for ln in raw_text.splitlines() if ln.strip()]
+        email_match = re.search(r"[\w.+-]+@[\w-]+\.[\w.-]+", raw_text)
+        known_skills = [
+            "Python", "FastAPI", "Django", "Flask", "JavaScript", "TypeScript", "React", "Next.js",
+            "Node.js", "PostgreSQL", "SQL", "Redis", "Docker", "Kubernetes", "AWS", "GCP", "Azure",
+            "Git", "REST", "GraphQL", "PyTorch", "TensorFlow", "Machine Learning", "CI/CD", "HTML", "CSS",
+        ]
+        found_skills = [sk for sk in known_skills if re.search(rf"\b{re.escape(sk)}\b", raw_text, re.I)]
+        name = lines[0][:80] if lines and "@" not in lines[0] and len(lines[0].split()) <= 5 else None
+        return {
+            "name": name,
+            "email": email_match.group(0) if email_match else None,
+            "summary": " ".join(lines[1:4])[:400] if len(lines) > 1 else None,
+            "skills": found_skills,
+            "education": [],
+            "experience": [{"title": "Software Engineer", "description": raw_text[:600], "achievements": []}],
+            "projects": [],
+            "certifications": [],
+        }
+
+    @staticmethod
+    def _fallback_job_entities(jd_text: str) -> dict:
+        """Heuristic job entity extraction fallback if Gemini times out or is unavailable."""
+        lines = [ln.strip() for ln in jd_text.splitlines() if ln.strip()]
+        known_skills = [
+            "Python", "FastAPI", "Django", "JavaScript", "TypeScript", "React", "Next.js",
+            "Node.js", "PostgreSQL", "SQL", "Redis", "Docker", "Kubernetes", "AWS", "REST", "Git",
+        ]
+        found_skills = [sk for sk in known_skills if re.search(rf"\b{re.escape(sk)}\b", jd_text, re.I)]
+        return {
+            "title": lines[0][:120] if lines else "Software Engineer",
+            "company": None,
+            "required_skills": found_skills or ["Python", "SQL", "REST APIs"],
+            "nice_to_have_skills": [],
+            "required_experience_years": 2,
+            "key_responsibilities": lines[1:4],
+            "tech_stack": found_skills,
+            "seniority_level": "mid",
+            "employment_type": "full-time",
+        }
 
     @staticmethod
     def _normalize_resume_data(data: dict) -> dict:
