@@ -2,7 +2,7 @@
 
 # 🤖 SmartHire AI
 
-### *Land your dream job — before anyone else does.*
+### *Land your dream job before anyone else does.*
 
 <p align="center">
   <img src="https://readme-typing-svg.demolab.com?font=Fira+Code&size=22&pause=1000&color=6366F1&center=true&vCenter=true&width=600&lines=AI-Powered+ATS+Resume+Analyzer;Semantic+Job+Matching+Engine;Interview+Prep+%26+Cover+Letter+Generator;Built+with+FastAPI+%2B+Next.js+16+%2B+Gemini" alt="Typing SVG" />
@@ -31,7 +31,7 @@
 
 ---
 
-> **SmartHire AI** is a full-stack, production-grade platform that turbocharges your job search with Google Gemini-powered resume analysis, semantic job matching, interview coaching, and tailored cover letters — all in one sleek dashboard.
+> **SmartHire AI** is a full-stack, production-grade platform that turbocharges your job search with Google Gemini-powered resume analysis, semantic job matching, interview coaching, and tailored cover letters all in one sleek dashboard.
 
 </div>
 
@@ -79,11 +79,11 @@ Most resumes are **rejected by ATS bots before a human ever sees them**. SmartHi
 ### 📊 ATS Resume Scoring
 5-component weighted engine analyzing keyword density, formatting, section completeness, skills overlap, and semantic experience relevance. Get a score out of 100 with actionable fixes.
 
-### 🧠 AI Resume Parsing
-Google Gemini 2.5 Flash extracts structured entities — name, email, phone, skills, work experience, education — from any PDF resume automatically.
+### 🧠 AI Resume Parsing & Tailoring (PDF / DOCX)
+Google Gemini 2.5 Flash extracts structured entities from **PDF & DOCX** resumes (with heuristic fallback on cold timeouts), tailors bullet rewrites & keywords (`POST /resume/{id}/tailor`) with live ATS score simulation, and exports ATS-ready **PDF & DOCX** files.
 
-### 🎯 Semantic Job Matching & Smart Role Discovery
-Automatically reads your parsed resume to suggest matching target roles (*"Are you looking for roles like these?"*) for one-click ATS scoring, supports instant role-title matching (`POST /job/quick-role`), and scores pasted JDs using `SentenceTransformers` + Supabase `pgvector` embeddings plus direct and fuzzy skills overlap.
+### 🎯 Semantic Job Matching, URL Import & Smart Role Discovery
+Automatically suggests target roles from your resume (*"Are you looking for roles like these?"*), drafts instant role-title benchmarks (`POST /job/quick-role`), imports public job postings safely with SSRF protection (`POST /job/import-url`), and includes a Manifest V3 **Chrome Extension** (`extension/`) to match open job tabs.
 
 </td>
 <td width="50%">
@@ -91,11 +91,11 @@ Automatically reads your parsed resume to suggest matching target roles (*"Are y
 ### 🕳️ Skill Gap Analysis
 Instantly see which skills are missing for a target role, ranked by importance, with Gemini-curated learning resources and estimated timeline.
 
-### 🎤 Interview Prep Coach
-Generates 4 categories × 3 difficulty levels of interview questions with hints, sample answers, and follow-up questions — all tailored to your resume + job description.
+### 🎤 Interview Prep & Answer Coach
+Generates 4 categories × 3 difficulty levels of interview questions tailored to your resume + job description, and evaluates your practice answers (`/evaluate`) with a 0–10 score, feedback, and follow-up questions.
 
-### ✉️ Cover Letter Generator
-Choose your tone (Professional · Confident · Enthusiastic · Formal), get a beautifully written cover letter, edit inline, and export as a polished PDF.
+### ✉️ Live SSE Cover Letter & Application Tracker
+Streams customized cover letters token-by-token over Server-Sent Events (`POST /cover-letter/stream`), exports PDFs, and tracks applications across a drag-and-drop **Kanban pipeline** (`Wish List → Applied → Interview → Offer → Rejected`) at `/tracker`.
 
 </td>
 </tr>
@@ -132,9 +132,9 @@ Single-request `/dashboard/overview` endpoint backed by scalar-subquery SQL and 
 │                   FastAPI Backend (Vercel)                       │
 │  ┌────────────────────────────────────────────────────────────┐ │
 │  │  /auth  /resume  /ats  /job  /interview  /cover-letter     │ │
-│  │                /dashboard  /admin  /health                 │ │
+│  │         /tracker  /dashboard  /admin  /health              │ │
 │  └─────────────────────┬──────────────────────────────────────┘ │
-│                         │  Celery Task Queue  (Redis broker)    │
+│                         │  Celery/Redis or BackgroundTasks      │
 │  ┌──────────────────────▼──────────────────────────────────────┐│
 │  │                     AI Services Layer                       ││
 │  │  pdf_parser ──► resume_parser ──► ats_scorer                ││
@@ -154,7 +154,7 @@ Single-request `/dashboard/overview` endpoint backed by scalar-subquery SQL and 
 ### 🔄 Resume Processing Flow
 
 ```
-📄 User uploads PDF
+📄 User uploads PDF / DOCX
         │
         ▼
   FastAPI endpoint
@@ -162,10 +162,10 @@ Single-request `/dashboard/overview` endpoint backed by scalar-subquery SQL and 
   └─ Create DB record (status: pending)
         │
         ▼
-  🚀 Celery task dispatched (task_id → frontend polling)
+  🚀 Celery / BackgroundTasks task dispatched (task_id → frontend polling)
         │
   ┌─────┴──────────────────────────────┐
-  │  pdfplumber  ─────► text extraction│
+  │  pdfplumber / python-docx ► text    │
   │  Gemini 2.5  ─────► entity parsing │
   │  MiniLM-L6   ─────► embedding gen  │
   │  Supabase pgvector ─► vector storage │
@@ -251,17 +251,17 @@ SmartHire-AI/
 │
 ├── 🐍 backend/
 │   ├── app/
-│   │   ├── api/v1/               # 8 REST routers
+│   │   ├── api/v1/               # 9 REST routers
 │   │   │   ├── auth.py           # Register / Login / Refresh
-│   │   │   ├── resume.py         # Upload / List / Delete / Tailor & Export PDF
-│   │   │   ├── ats.py            # Analyze / Score
+│   │   │   ├── resume.py         # Upload PDF & DOCX / List / Delete / Tailor & Export PDF/DOCX
+│   │   │   ├── ats.py            # Analyze / Score / Export PDF
 │   │   │   ├── job.py            # Create / Quick-Role / Import-URL / Suggestions / Match / Skill-Gap
-│   │   │   ├── interview.py      # Generate questions
-│   │   │   ├── cover_letter.py   # Generate / Export PDF
+│   │   │   ├── interview.py      # Generate questions / Evaluate practice answers
+│   │   │   ├── cover_letter.py   # Generate / Stream SSE / Export PDF
 │   │   │   ├── dashboard.py      # Overview / Stats / Analytics / Activity
 │   │   │   ├── tracker.py        # Kanban application pipeline CRUD
 │   │   │   └── admin.py          # Platform trends & user management
-│   │   ├── core/                 # Config, DB, Redis, Rate Limiter, Blob, Security
+│   │   ├── core/                 # Config, DB, Redis + in-memory fallback, task_runner, Rate Limiter, Blob, Security
 │   │   ├── models/               # SQLAlchemy ORM (7 models)
 │   │   ├── schemas/              # Pydantic schemas (7 modules)
 │   │   ├── services/             # 12 AI & utility service modules
@@ -291,8 +291,8 @@ SmartHire-AI/
 │   │   │   ├── page.tsx          # Landing / home
 │   │   │   ├── login/
 │   │   │   ├── dashboard/
-│   │   │   ├── resume/           # Upload PDF/DOCX → Celery parse & ATS trigger
-│   │   │   ├── jobs/
+│   │   │   ├── resume/           # Upload PDF/DOCX → async parse, ATS & tailor trigger
+│   │   │   ├── jobs/             # AI role suggestions, quick-role, URL import & match
 │   │   │   ├── tracker/          # Kanban application pipeline tracker
 │   │   │   ├── interview/        # Question generator + AI answer coach
 │   │   │   ├── cover-letter/     # Live SSE streaming + editor + PDF export
@@ -453,7 +453,7 @@ Full interactive docs at **`/api/docs`** (Swagger UI) · **`/api/redoc`** (ReDoc
 | `POST` | `/api/v1/auth/logout` | Invalidate refresh token |
 | `GET`  | `/api/v1/auth/me` | Get current user profile |
 | `PUT`  | `/api/v1/auth/me` | Update user profile / password |
-| `POST` | `/api/v1/resume/upload` | Upload PDF resume (→ Celery pipeline) |
+| `POST` | `/api/v1/resume/upload` | Upload PDF or DOCX resume (→ async pipeline) |
 | `GET`  | `/api/v1/resume/list` | List all user resumes |
 | `GET`  | `/api/v1/resume/task/{task_id}/status` | Poll resume processing status |
 | `GET`  | `/api/v1/resume/{id}` | Get resume metadata & parsed data |
@@ -540,7 +540,7 @@ pytest tests/ -v
 
 ### Full stack → Vercel
 
-Import the repository with its root as the project root. Enable the **Services** framework and confirm your Vercel team has access to Services and Daemons. The root `vercel.json` deploys the Next.js app, FastAPI API, and Celery daemon under one Vercel project. See [`docs/deployment.md`](docs/deployment.md) for the required environment variables and rollout steps.
+Import the repository with its root as the project root. Enable the **Services** framework and confirm your Vercel team has access to Services and Daemons. The root `vercel.json` deploys the Next.js app, FastAPI API, and Celery daemon under one Vercel project. [`.github/workflows/deploy-backend.yml`](.github/workflows/deploy-backend.yml) also runs Supabase Alembic migrations and automatically prunes older Vercel Container Registry images (keeping the 10 newest per repository) before each deploy. See [`docs/deployment.md`](docs/deployment.md) for the required environment variables and rollout steps.
 
 ### Database → Supabase
 
@@ -566,11 +566,11 @@ Create a Supabase project, use its Session Pooler connection URL as `DATABASE_UR
 
 ### 🏷️ Releases & Versioning
 
-GitHub Releases follow semantic tags (`v1.0.0`, `v2.0.0`, `v2.1.0`, …) and are automated by [`.github/workflows/release.yml`](.github/workflows/release.yml):
+GitHub Releases follow semantic tags (`v1.0.0`, `v2.0.0`, `v2.1.0`, `v2.2.0`, …) and are automated by [`.github/workflows/release.yml`](.github/workflows/release.yml):
 
 ```bash
-git tag -a v2.1.0 -m "SmartHire AI v2.1.0"
-git push origin v2.1.0
+git tag -a v2.2.0 -m "SmartHire AI v2.2.0"
+git push origin v2.2.0
 ```
 
 Pushing any `v*` tag automatically publishes a formatted GitHub Release with generated release notes.
@@ -601,7 +601,7 @@ Distributed under the **MIT License**. See [LICENSE](LICENSE) for details.
 
 **Built with ❤️ by [Tirth Chankeshwara](https://github.com/tirthch25)**
 
-*If SmartHire AI helped you land a job, give it a ⭐ — it means the world!*
+*If SmartHire AI helped you land a job, give it a ⭐ it means the world!*
 
 <a href="https://github.com/tirthch25/SmartHire-AI">
   <img src="https://img.shields.io/github/stars/tirthch25/SmartHire-AI?style=social" alt="GitHub Stars"/>
