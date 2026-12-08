@@ -305,6 +305,7 @@ class InterviewGenerator:
                     max_output_tokens=1500,
                     response_mime_type="application/json",
                 ),
+                request_options={"timeout": 15},
             )
             raw = response.text.strip()
             if raw.startswith("```"):

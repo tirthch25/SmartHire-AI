@@ -149,6 +149,7 @@ class CoverLetterGenerator:
                     temperature=0.7,
                     max_output_tokens=2048,
                 ),
+                request_options={"timeout": 20},
             )
 
             content = self._clean_content(response.text.strip())
@@ -190,6 +191,7 @@ class CoverLetterGenerator:
                     max_output_tokens=2048,
                 ),
                 stream=True,
+                request_options={"timeout": 20},
             )
             emitted = False
             for chunk in response:

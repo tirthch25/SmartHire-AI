@@ -9,6 +9,9 @@ Provides:
 """
 
 import json
+import time
+from collections import OrderedDict
+from fnmatch import fnmatch
 from typing import Any, Optional
 
 import structlog
@@ -20,6 +23,28 @@ logger = structlog.get_logger(__name__)
 
 # ── Module-level client (initialized on startup) ──────────────────────────────
 _redis_client: Optional[Redis] = None
+_MAX_MEM_CACHE = 500
+_MEM_CACHE: "OrderedDict[str, tuple[float, str]]" = OrderedDict()
+
+
+def _mem_get(key: str) -> Optional[Any]:
+    entry = _MEM_CACHE.get(key)
+    if not entry:
+        return None
+    expires_at, raw = entry
+    if time.monotonic() > expires_at:
+        _MEM_CACHE.pop(key, None)
+        return None
+    _MEM_CACHE.move_to_end(key)
+    return json.loads(raw)
+
+
+def _mem_set(key: str, value: Any, ttl: int) -> None:
+    raw = json.dumps(value, default=str)
+    _MEM_CACHE[key] = (time.monotonic() + max(1, ttl), raw)
+    _MEM_CACHE.move_to_end(key)
+    while len(_MEM_CACHE) > _MAX_MEM_CACHE:
+        _MEM_CACHE.popitem(last=False)
 
 
 async def init_redis() -> None:
@@ -71,20 +96,15 @@ def get_redis() -> Redis:
 # ── Cache Helpers ─────────────────────────────────────────────────────────────
 
 async def cache_get(key: str) -> Optional[Any]:
-    """
-    Retrieve a value from Redis cache.
-
-    Returns the deserialized Python object, or None if key does not exist.
-    """
+    """Retrieve a value from Redis cache, falling back to in-memory TTL cache."""
     try:
-        client = get_redis()
-        raw = await client.get(key)
-        if raw is None:
-            return None
-        return json.loads(raw)
+        if _redis_client is not None:
+            raw = await _redis_client.get(key)
+            if raw is not None:
+                return json.loads(raw)
     except Exception as e:
         logger.warning("Cache get failed", key=key, error=str(e))
-        return None
+    return _mem_get(key)
 
 
 async def cache_set(
@@ -92,53 +112,42 @@ async def cache_set(
     value: Any,
     ttl: int = settings.CACHE_TTL_SECONDS,
 ) -> bool:
-    """
-    Store a value in Redis cache with TTL (seconds).
-
-    Args:
-        key: Cache key.
-        value: Any JSON-serializable Python object.
-        ttl: Time-to-live in seconds (default: 300 = 5 minutes).
-
-    Returns:
-        True on success, False on failure.
-    """
+    """Store a value in Redis cache (and local fallback memory cache) with TTL."""
+    _mem_set(key, value, ttl)
     try:
-        client = get_redis()
-        serialized = json.dumps(value, default=str)
-        await client.setex(key, ttl, serialized)
-        return True
+        if _redis_client is not None:
+            serialized = json.dumps(value, default=str)
+            await _redis_client.setex(key, ttl, serialized)
+            return True
     except Exception as e:
         logger.warning("Cache set failed", key=key, error=str(e))
-        return False
+    return False
 
 
 async def cache_delete(key: str) -> bool:
-    """Delete a key from Redis cache."""
+    """Delete a key from Redis and fallback memory cache."""
+    _MEM_CACHE.pop(key, None)
     try:
-        client = get_redis()
-        await client.delete(key)
-        return True
+        if _redis_client is not None:
+            await _redis_client.delete(key)
+            return True
     except Exception as e:
         logger.warning("Cache delete failed", key=key, error=str(e))
-        return False
+    return False
 
 
 async def cache_delete_pattern(pattern: str) -> int:
-    """
-    Delete all keys matching a pattern (e.g., 'cache:dashboard:*').
-
-    Returns the number of keys deleted.
-    """
+    """Delete all keys matching a pattern from Redis and fallback memory cache."""
+    for mem_key in [k for k in list(_MEM_CACHE.keys()) if fnmatch(k, pattern)]:
+        _MEM_CACHE.pop(mem_key, None)
     try:
-        client = get_redis()
-        keys = await client.keys(pattern)
-        if keys:
-            return await client.delete(*keys)
-        return 0
+        if _redis_client is not None:
+            keys = await _redis_client.keys(pattern)
+            if keys:
+                return await _redis_client.delete(*keys)
     except Exception as e:
         logger.warning("Cache pattern delete failed", pattern=pattern, error=str(e))
-        return 0
+    return 0
 
 
 # ── Token Storage (Refresh Tokens) ───────────────────────────────────────────

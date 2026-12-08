@@ -173,26 +173,23 @@ class ResumeParser:
     def __init__(self):
         self._model = genai.GenerativeModel(settings.GEMINI_MODEL)
 
-    def _call_gemini(self, prompt: str) -> dict:
+    def _call_gemini(
+        self,
+        prompt: str,
+        max_output_tokens: int = 4096,
+        timeout: int = 20,
+    ) -> dict:
         """
-        Call Gemini and return parsed JSON response.
-
-        Args:
-            prompt: Full prompt string.
-
-        Returns:
-            Parsed dict from Gemini's JSON response.
-
-        Raises:
-            ValueError if response is not valid JSON.
+        Call Gemini with an explicit request timeout and return parsed JSON response.
         """
         response = self._model.generate_content(
             prompt,
             generation_config=genai.GenerationConfig(
-                temperature=0.1,       # Low temperature for consistent structured output
-                max_output_tokens=4096,
+                temperature=0.1,
+                max_output_tokens=max_output_tokens,
                 response_mime_type="application/json",
             ),
+            request_options={"timeout": timeout},
         )
 
         raw_text = response.text.strip()
@@ -298,7 +295,7 @@ class ResumeParser:
             prompt = ROLE_SUGGESTIONS_PROMPT.replace(
                 "{profile_json}", json.dumps(compact_profile, ensure_ascii=False)
             )
-            data = self._call_gemini(prompt)
+            data = self._call_gemini(prompt, max_output_tokens=1536, timeout=12)
             suggestions = []
             for item in (data.get("suggestions") or [])[:4]:
                 if not isinstance(item, dict) or not item.get("title"):
@@ -346,7 +343,7 @@ class ResumeParser:
                 .replace("{company}", (company or "Hiring Company").strip())
                 .replace("{context}", skills_hint or "General industry role")
             )
-            data = self._call_gemini(prompt)
+            data = self._call_gemini(prompt, max_output_tokens=768, timeout=12)
             desc = str(data.get("description") or "").strip()
             if len(desc) >= 50:
                 return desc

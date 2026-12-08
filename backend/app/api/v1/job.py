@@ -285,11 +285,18 @@ async def get_job_suggestions(
     parsed_data = resume.parsed_data or {}
     inferred_skills = [str(s).strip() for s in (parsed_data.get("skills") or []) if s][:14]
 
-    generated = await asyncio.to_thread(
-        resume_parser.suggest_target_roles,
-        parsed_data,
-        resume.raw_text or "",
-    )
+    try:
+        generated = await asyncio.wait_for(
+            asyncio.to_thread(
+                resume_parser.suggest_target_roles,
+                parsed_data,
+                resume.raw_text or "",
+            ),
+            timeout=14.0,
+        )
+    except asyncio.TimeoutError:
+        logger.warning("Job suggestion timed out; using deterministic fallback", resume_id=str(resume.id))
+        generated = resume_parser._fallback_role_suggestions(parsed_data)
 
     payload = {
         "resume_id": str(resume.id),
