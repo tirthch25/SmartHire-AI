@@ -8,12 +8,15 @@ Endpoints:
     GET    /interview/list                  List all interview sessions
 """
 
+import asyncio
+import copy
 import uuid
 
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm.attributes import flag_modified
 
 from app.core.database import get_db
 from app.core.security import get_current_user_id
@@ -21,6 +24,9 @@ from app.models.interview_session import InterviewSession
 from app.models.job import Job
 from app.models.resume import Resume
 from app.schemas.interview import (
+    AnswerFeedback,
+    EvaluateAnswerRequest,
+    EvaluateAnswerResponse,
     InterviewSessionCreate,
     InterviewSessionResponse,
     InterviewSessionSummary,
@@ -260,4 +266,70 @@ async def get_session(
         questions=questions,
         question_count=len(questions),
         created_at=session.created_at,
+    )
+
+
+@router.post(
+    "/{session_id}/questions/{question_id}/evaluate",
+    response_model=EvaluateAnswerResponse,
+    summary="Evaluate a practice interview answer and return coaching feedback",
+)
+async def evaluate_interview_answer(
+    session_id: uuid.UUID,
+    question_id: int,
+    body: EvaluateAnswerRequest,
+    user_id: str = Depends(get_current_user_id),
+    db: AsyncSession = Depends(get_db),
+) -> EvaluateAnswerResponse:
+    """
+    Evaluate the candidate's answer to a session question using Gemini,
+    persist the answer and feedback on the session, and return probing follow-up questions.
+    """
+    from app.services.interview_generator import interview_generator
+
+    session = await _get_session_or_404(db, str(session_id), user_id)
+    questions = copy.deepcopy(session.questions or [])
+
+    target_idx = next(
+        (idx for idx, q in enumerate(questions) if q.get("id") == question_id),
+        None,
+    )
+    if target_idx is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Question {question_id} not found in session",
+        )
+
+    target_q = questions[target_idx]
+    feedback_dict = await asyncio.to_thread(
+        interview_generator.evaluate_answer,
+        question=str(target_q.get("question", "")),
+        category=str(target_q.get("category", "General")),
+        difficulty=str(target_q.get("difficulty", "medium")),
+        user_answer=body.answer.strip(),
+        hints=target_q.get("hints"),
+        sample_answer=target_q.get("sample_answer"),
+    )
+
+    feedback = AnswerFeedback(**feedback_dict)
+    target_q["user_answer"] = body.answer.strip()
+    target_q["feedback"] = feedback.model_dump()
+    questions[target_idx] = target_q
+
+    session.questions = questions
+    flag_modified(session, "questions")
+    await db.flush()
+
+    logger.info(
+        "Interview answer evaluated",
+        session_id=str(session_id),
+        question_id=question_id,
+        score=feedback.score,
+        user_id=user_id,
+    )
+    return EvaluateAnswerResponse(
+        session_id=session.id,
+        question_id=question_id,
+        user_answer=body.answer.strip(),
+        feedback=feedback,
     )

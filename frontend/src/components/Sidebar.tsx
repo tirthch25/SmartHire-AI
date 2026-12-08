@@ -12,6 +12,7 @@ const NAV_ITEMS = [
   { href: "/dashboard",     label: "Dashboard",        icon: "⊞" },
   { href: "/resume",        label: "Resumes",           icon: "📄" },
   { href: "/jobs",          label: "Job Match",         icon: "🎯" },
+  { href: "/tracker",       label: "Tracker",           icon: "📌" },
   { href: "/interview",     label: "Interview Prep",    icon: "💬" },
   { href: "/cover-letter",  label: "Cover Letters",     icon: "✉️" },
   { href: "/profile",       label: "Profile",           icon: "👤" },

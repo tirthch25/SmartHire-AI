@@ -11,6 +11,7 @@ Returns structured list of Question objects.
 
 import json
 import re
+from datetime import datetime, timezone
 from typing import Optional
 
 import google.generativeai as genai
@@ -59,6 +60,37 @@ Rules:
 - Hard questions should test deep expertise
 - Make questions realistic and commonly asked in real interviews
 - Return ONLY the JSON array, nothing else
+"""
+
+ANSWER_EVALUATION_PROMPT = """
+You are an experienced technical & behavioral interviewer coaching a candidate.
+Evaluate the candidate's practice answer fairly and constructively.
+
+Question ({category}, {difficulty}):
+{question}
+
+Expected Coverage / Reference:
+{reference}
+
+Candidate's Answer:
+{user_answer}
+
+Return ONLY a valid JSON object (no markdown, no explanation):
+{{
+  "score": 7.5,
+  "star_score": 7.0,
+  "clarity_score": 8.0,
+  "technical_score": 7.5,
+  "strengths": ["Clear strength 1", "Strength 2"],
+  "improvements": ["Concrete improvement 1", "Improvement 2"],
+  "follow_up_questions": ["Follow-up question 1?", "Follow-up question 2?"]
+}}
+
+Rules:
+- All scores must be numbers between 0 and 10 (1 decimal precision max).
+- strengths: 2-3 specific things the candidate did well.
+- improvements: 2-3 specific ways to strengthen STAR structure, metrics, or technical depth.
+- follow_up_questions: 1-2 realistic interviewer probing questions based on what they wrote.
 """
 
 
@@ -236,6 +268,119 @@ class InterviewGenerator:
                 "sample_answer": None,
             },
         ][:count]
+
+    def evaluate_answer(
+        self,
+        question: str,
+        category: str,
+        difficulty: str,
+        user_answer: str,
+        hints: Optional[list[str]] = None,
+        sample_answer: Optional[str] = None,
+    ) -> dict:
+        """
+        Grade a candidate's practice interview answer via Gemini and return
+        scores, strengths, improvements, and follow-up probing questions.
+        """
+        ref_parts = []
+        if sample_answer:
+            ref_parts.append(f"Sample outline: {sample_answer}")
+        if hints:
+            ref_parts.append("Key hints: " + "; ".join(hints))
+        reference = "\n".join(ref_parts) or "Evaluate clarity, structure, ownership, and technical accuracy."
+
+        prompt = ANSWER_EVALUATION_PROMPT.format(
+            question=question,
+            category=category,
+            difficulty=difficulty,
+            reference=reference,
+            user_answer=user_answer[:5000],
+        )
+
+        try:
+            response = self._model.generate_content(
+                prompt,
+                generation_config=genai.GenerationConfig(
+                    temperature=0.3,
+                    max_output_tokens=1500,
+                    response_mime_type="application/json",
+                ),
+            )
+            raw = response.text.strip()
+            if raw.startswith("```"):
+                raw = re.sub(r"```(?:json)?\n?", "", raw).strip().rstrip("```")
+            data = json.loads(raw)
+
+            def _clamp(val, default=6.5) -> float:
+                try:
+                    return round(min(max(float(val), 0.0), 10.0), 1)
+                except (TypeError, ValueError):
+                    return default
+
+            return {
+                "score": _clamp(data.get("score"), 6.5),
+                "star_score": _clamp(data.get("star_score"), 6.0),
+                "clarity_score": _clamp(data.get("clarity_score"), 7.0),
+                "technical_score": _clamp(data.get("technical_score"), 6.5),
+                "strengths": [str(s).strip() for s in (data.get("strengths") or []) if s][:4],
+                "improvements": [str(s).strip() for s in (data.get("improvements") or []) if s][:4],
+                "follow_up_questions": [str(s).strip() for s in (data.get("follow_up_questions") or []) if s][:2],
+                "evaluated_at": datetime.now(timezone.utc).isoformat(),
+            }
+        except Exception as exc:
+            logger.warning("Gemini answer evaluation failed; using heuristic fallback", error=str(exc))
+            return self._fallback_evaluation(user_answer, category)
+
+    @staticmethod
+    def _fallback_evaluation(user_answer: str, category: str) -> dict:
+        """Deterministic rubric fallback when Gemini is unavailable."""
+        words = user_answer.split()
+        word_count = len(words)
+        has_metrics = bool(re.search(r"\b\d+%|\b\d+x|\b\d+\s*(ms|s|users|requests|hours|days)\b", user_answer, re.I))
+        has_action = bool(re.search(r"\b(built|designed|led|improved|reduced|implemented|debugged|deployed|created)\b", user_answer, re.I))
+
+        base = 5.0
+        if word_count >= 35:
+            base += 1.2
+        if word_count >= 75:
+            base += 0.8
+        if has_action:
+            base += 0.9
+        if has_metrics:
+            base += 1.1
+
+        overall = round(min(base, 9.2), 1)
+        strengths = []
+        improvements = []
+
+        if has_action:
+            strengths.append("Demonstrates active ownership and concrete engineering execution.")
+        else:
+            improvements.append("Use stronger action verbs explaining your individual decisions and role.")
+
+        if has_metrics:
+            strengths.append("Includes measurable impact and concrete outcomes.")
+        else:
+            improvements.append("Add specific numbers or outcomes (latency saved, scale handled, % improvement).")
+
+        if word_count >= 40:
+            strengths.append("Provides enough context to follow your approach.")
+        else:
+            improvements.append("Expand with Situation -> Task -> Action -> Result details for stronger depth.")
+
+        return {
+            "score": overall,
+            "star_score": round(min(overall - (0.0 if has_metrics else 0.5), 10.0), 1),
+            "clarity_score": round(min(overall + 0.3, 10.0), 1),
+            "technical_score": round(min(overall - (0.3 if category == "Technical" and word_count < 45 else 0.0), 10.0), 1),
+            "strengths": strengths or ["Directly addresses the core interview prompt."],
+            "improvements": improvements or ["Clarify trade-offs considered and lessons learned."],
+            "follow_up_questions": [
+                "What alternative approach did you consider, and why did you choose this one?",
+                "If you had to scale or redo this today, what would you change first?",
+            ],
+            "evaluated_at": datetime.now(timezone.utc).isoformat(),
+        }
 
 
 # Module-level singleton

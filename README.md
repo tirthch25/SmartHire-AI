@@ -259,10 +259,11 @@ SmartHire-AI/
 │   │   │   ├── interview.py      # Generate questions
 │   │   │   ├── cover_letter.py   # Generate / Export PDF
 │   │   │   ├── dashboard.py      # Overview / Stats / Analytics / Activity
+│   │   │   ├── tracker.py        # Kanban application pipeline CRUD
 │   │   │   └── admin.py          # Platform trends & user management
 │   │   ├── core/                 # Config, DB, Redis, Rate Limiter, Blob, Security
-│   │   ├── models/               # SQLAlchemy ORM (6 models)
-│   │   ├── schemas/              # Pydantic schemas (6 modules)
+│   │   ├── models/               # SQLAlchemy ORM (7 models)
+│   │   ├── schemas/              # Pydantic schemas (7 modules)
 │   │   ├── services/             # 12 AI & utility service modules
 │   │   │   ├── pdf_parser.py
 │   │   │   ├── resume_parser.py
@@ -277,7 +278,7 @@ SmartHire-AI/
 │   │   │   ├── pdf_export_service.py
 │   │   │   └── analytics_service.py
 │   │   └── workers/              # Celery app + 5 async tasks
-│   ├── alembic/                  # DB migrations (001–007)
+│   ├── alembic/                  # DB migrations (001–008)
 │   ├── tests/                    # CI smoke & config tests (`test_api.py`, `test_config.py`)
 │   ├── Dockerfile
 │   ├── Dockerfile.vercel
@@ -286,13 +287,14 @@ SmartHire-AI/
 │
 ├── ⚛️  frontend/                  # Next.js 16 + React 19 + TypeScript (static Edge routes)
 │   ├── src/
-│   │   ├── app/                  # 9 Next.js App Router pages
+│   │   ├── app/                  # 10 Next.js App Router pages
 │   │   │   ├── page.tsx          # Landing / home
 │   │   │   ├── login/
 │   │   │   ├── dashboard/
 │   │   │   ├── resume/
 │   │   │   ├── jobs/
-│   │   │   ├── interview/
+│   │   │   ├── tracker/          # Kanban application pipeline tracker
+│   │   │   ├── interview/        # Question generator + AI answer coach
 │   │   │   ├── cover-letter/
 │   │   │   ├── profile/          # Account settings & usage stats
 │   │   │   └── admin/            # Role-gated admin trends & users
@@ -473,8 +475,13 @@ Full interactive docs at **`/api/docs`** (Swagger UI) · **`/api/redoc`** (ReDoc
 | `GET`  | `/api/v1/job/skill-gap` | Skill gap analysis with resources |
 | `POST` | `/api/v1/interview/generate` | Generate interview questions (→ Celery) |
 | `GET`  | `/api/v1/interview/status/{task_id}` | Poll interview generation status |
-| `GET`  | `/api/v1/interview/{session_id}` | Get generated questions |
+| `GET`  | `/api/v1/interview/{session_id}` | Get generated questions & feedback |
+| `POST` | `/api/v1/interview/{session_id}/questions/{question_id}/evaluate` | Evaluate practice answer & generate follow-ups |
 | `GET`  | `/api/v1/interview/list` | List all interview sessions |
+| `GET`  | `/api/v1/tracker/list` | List tracked job applications & stage counts |
+| `POST` | `/api/v1/tracker/create` | Add/pin a role to the application pipeline |
+| `PATCH` | `/api/v1/tracker/{app_id}` | Move pipeline stage or update notes/dates |
+| `DELETE` | `/api/v1/tracker/{app_id}` | Delete a tracked application |
 | `POST` | `/api/v1/cover-letter/generate` | Generate cover letter (→ Celery) |
 | `GET`  | `/api/v1/cover-letter/status/{task_id}` | Poll cover letter generation status |
 | `PUT`  | `/api/v1/cover-letter/{id}` | Edit a cover letter |

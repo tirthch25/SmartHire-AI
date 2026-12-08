@@ -12,9 +12,21 @@ import { api, ApiError } from "@/lib/api";
 import { isAbortError, pollTaskStatus } from "@/lib/polling";
 import { fetchJobs, fetchResumes } from "@/lib/workspace";
 
+interface AnswerFeedback {
+  score: number;
+  star_score: number;
+  clarity_score: number;
+  technical_score: number;
+  strengths: string[];
+  improvements: string[];
+  follow_up_questions: string[];
+  evaluated_at: string;
+}
+
 interface Question {
   id: number; question: string; category: string;
   difficulty: "easy"|"medium"|"hard"; hints?: string[]; sample_answer?: string;
+  user_answer?: string | null; feedback?: AnswerFeedback | null;
 }
 interface Session {
   id: string; questions: Question[]; question_count: number; created_at: string;
@@ -39,6 +51,9 @@ export default function InterviewPage() {
   const [activeSession, setActiveSession] = useState<Session | null>(null);
   const [filter, setFilter] = useState("All");
   const [expanded, setExpanded] = useState<Set<number>>(new Set());
+  const [answerDrafts, setAnswerDrafts] = useState<Record<number, string>>({});
+  const [evaluatingId, setEvaluatingId] = useState<number | null>(null);
+  const [dictatingId, setDictatingId] = useState<number | null>(null);
   const [loading, setLoading] = useState(false);
   const [dataReady, setDataReady] = useState(false);
   const [taskState, setTaskState] = useState<{ progress: number; message: string }>({
@@ -129,6 +144,79 @@ export default function InterviewPage() {
   const filteredQ = activeSession?.questions.filter(q =>
     filter === "All" || q.category === filter
   ) ?? [];
+
+  const evaluatedQuestions = activeSession?.questions.filter(q => q.feedback) ?? [];
+  const avgPracticeScore = evaluatedQuestions.length > 0
+    ? (evaluatedQuestions.reduce((acc, q) => acc + (q.feedback?.score ?? 0), 0) / evaluatedQuestions.length).toFixed(1)
+    : null;
+
+  async function evaluateAnswer(questionId: number) {
+    if (!activeSession) return;
+    const answer = (answerDrafts[questionId] ?? "").trim();
+    if (answer.length < 15) {
+      setToast({ msg: "Write at least a few sentences (15+ chars) to get coaching feedback.", type: "error" });
+      return;
+    }
+    setEvaluatingId(questionId);
+    try {
+      const res = await api.post<{
+        session_id: string;
+        question_id: number;
+        user_answer: string;
+        feedback: AnswerFeedback;
+      }>(`/interview/${activeSession.id}/questions/${questionId}/evaluate`, { answer });
+
+      setActiveSession(prev => prev ? {
+        ...prev,
+        questions: prev.questions.map(q =>
+          q.id === questionId ? { ...q, user_answer: res.user_answer, feedback: res.feedback } : q
+        ),
+      } : null);
+      setToast({ msg: `Scored ${res.feedback.score}/10 — review coaching feedback below!`, type: "success" });
+    } catch (err) {
+      setToast({ msg: err instanceof ApiError ? err.detail : "Could not evaluate answer", type: "error" });
+    } finally {
+      setEvaluatingId(null);
+    }
+  }
+
+  function startDictation(questionId: number) {
+    type SpeechRecognitionCtor = new () => {
+      lang: string;
+      interimResults: boolean;
+      maxAlternatives: number;
+      onresult: ((event: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+      onerror: (() => void) | null;
+      onend: (() => void) | null;
+      start: () => void;
+    };
+    const win = window as unknown as {
+      SpeechRecognition?: SpeechRecognitionCtor;
+      webkitSpeechRecognition?: SpeechRecognitionCtor;
+    };
+    const SpeechRec = win.SpeechRecognition || win.webkitSpeechRecognition;
+    if (!SpeechRec) {
+      setToast({ msg: "Voice dictation is not supported in this browser — type your answer below.", type: "info" });
+      return;
+    }
+    const recognition = new SpeechRec();
+    recognition.lang = "en-US";
+    recognition.interimResults = false;
+    recognition.maxAlternatives = 1;
+    setDictatingId(questionId);
+    recognition.onresult = (event) => {
+      const transcript = event.results[0]?.[0]?.transcript ?? "";
+      if (transcript) {
+        setAnswerDrafts(prev => ({
+          ...prev,
+          [questionId]: `${prev[questionId] ?? ""} ${transcript}`.trim(),
+        }));
+      }
+    };
+    recognition.onerror = () => setDictatingId(null);
+    recognition.onend = () => setDictatingId(null);
+    recognition.start();
+  }
 
   return (
     <AppShell>
@@ -227,17 +315,24 @@ export default function InterviewPage() {
 
           {activeSession && (
             <>
-              {/* Category Filter */}
-              <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
-                {CATEGORIES.map(cat => (
-                  <button key={cat} onClick={() => setFilter(cat)}
-                    className={`btn btn-sm ${filter === cat ? "btn-primary" : "btn-secondary"}`}>
-                    {cat}
-                    {cat === "All"
-                      ? ` (${activeSession.questions.length})`
-                      : ` (${activeSession.questions.filter(q => q.category === cat).length})`}
-                  </button>
-                ))}
+              {/* Readiness Summary + Category Filter */}
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.75rem", flexWrap: "wrap" }}>
+                <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
+                  {CATEGORIES.map(cat => (
+                    <button key={cat} onClick={() => setFilter(cat)}
+                      className={`btn btn-sm ${filter === cat ? "btn-primary" : "btn-secondary"}`}>
+                      {cat}
+                      {cat === "All"
+                        ? ` (${activeSession.questions.length})`
+                        : ` (${activeSession.questions.filter(q => q.category === cat).length})`}
+                    </button>
+                  ))}
+                </div>
+                {avgPracticeScore && (
+                  <span className="badge badge-success">
+                    Practiced {evaluatedQuestions.length}/{activeSession.questions.length} · Avg {avgPracticeScore}/10
+                  </span>
+                )}
               </div>
 
               {/* Question Cards */}
@@ -249,12 +344,17 @@ export default function InterviewPage() {
                     return next;
                   })}>
                   <div className="flex-between">
-                    <div style={{ display: "flex", gap: "0.5rem", alignItems: "center", flex: 1, minWidth: 0 }}>
+                    <div style={{ display: "flex", gap: "0.5rem", alignItems: "center", flex: 1, minWidth: 0, flexWrap: "wrap" }}>
                       <span style={{ fontSize: "0.75rem", color: "var(--text-muted)", flexShrink: 0 }}>#{q.id}</span>
                       <span className="badge" style={{ background: DIFF_BG[q.difficulty], color: DIFF_COLOR[q.difficulty], flexShrink: 0 }}>
                         {q.difficulty}
                       </span>
                       <span className="badge badge-muted" style={{ flexShrink: 0 }}>{q.category}</span>
+                      {q.feedback && (
+                        <span className={`badge ${q.feedback.score >= 7.5 ? "badge-success" : "badge-accent"}`}>
+                          ★ {q.feedback.score}/10
+                        </span>
+                      )}
                     </div>
                     <span style={{ color: "var(--text-muted)", fontSize: "0.875rem" }}>
                       {expanded.has(q.id) ? "▲" : "▼"}
@@ -264,7 +364,11 @@ export default function InterviewPage() {
                     {q.question}
                   </p>
                   {expanded.has(q.id) && (
-                    <div className="animate-fade-in" style={{ marginTop: "1rem", display: "flex", flexDirection: "column", gap: "0.75rem" }}>
+                    <div
+                      className="animate-fade-in"
+                      style={{ marginTop: "1rem", display: "flex", flexDirection: "column", gap: "0.75rem", cursor: "default" }}
+                      onClick={(e) => e.stopPropagation()}
+                    >
                       {q.hints && q.hints.length > 0 && (
                         <div style={{ padding: "0.75rem", background: "var(--bg-secondary)", borderRadius: "var(--radius)", borderLeft: "3px solid var(--accent)" }}>
                           <p style={{ fontSize: "0.75rem", color: "var(--accent)", fontWeight: 600, marginBottom: "0.375rem" }}>HINTS</p>
@@ -277,6 +381,80 @@ export default function InterviewPage() {
                           <p style={{ fontSize: "0.8125rem", color: "var(--text-secondary)" }}>{q.sample_answer}</p>
                         </div>
                       )}
+
+                      {/* Interactive Practice Answer Coach */}
+                      <div style={{ padding: "0.875rem", background: "var(--bg-secondary)", borderRadius: "var(--radius-md)", border: "1px solid var(--border)", display: "flex", flexDirection: "column", gap: "0.625rem" }}>
+                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.5rem", flexWrap: "wrap" }}>
+                          <span style={{ fontSize: "0.75rem", fontWeight: 600, color: "var(--text-primary)" }}>
+                            PRACTICE YOUR ANSWER
+                          </span>
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-sm"
+                            disabled={dictatingId === q.id}
+                            onClick={() => startDictation(q.id)}
+                          >
+                            {dictatingId === q.id ? "🎙️ Listening…" : "🎙️ Dictate"}
+                          </button>
+                        </div>
+                        <textarea
+                          className="form-input form-textarea"
+                          rows={3}
+                          placeholder="Structure your answer (Situation → Task → Action → Result)..."
+                          value={answerDrafts[q.id] ?? q.user_answer ?? ""}
+                          onChange={(e) => setAnswerDrafts(prev => ({ ...prev, [q.id]: e.target.value }))}
+                        />
+                        <div style={{ display: "flex", justifyContent: "flex-end" }}>
+                          <button
+                            type="button"
+                            className="btn btn-primary btn-sm"
+                            disabled={evaluatingId === q.id}
+                            onClick={() => evaluateAnswer(q.id)}
+                          >
+                            {evaluatingId === q.id ? "Evaluating…" : q.feedback ? "Re-Evaluate Answer →" : "Evaluate My Answer →"}
+                          </button>
+                        </div>
+
+                        {q.feedback && (
+                          <div style={{ marginTop: "0.375rem", paddingTop: "0.75rem", borderTop: "1px solid var(--border)", display: "flex", flexDirection: "column", gap: "0.625rem" }}>
+                            <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap", alignItems: "center" }}>
+                              <span className={`badge ${q.feedback.score >= 7.5 ? "badge-success" : "badge-accent"}`}>
+                                Overall: {q.feedback.score}/10
+                              </span>
+                              <span className="badge badge-muted">STAR: {q.feedback.star_score}/10</span>
+                              <span className="badge badge-muted">Clarity: {q.feedback.clarity_score}/10</span>
+                              <span className="badge badge-muted">Depth: {q.feedback.technical_score}/10</span>
+                            </div>
+
+                            {q.feedback.strengths.length > 0 && (
+                              <div>
+                                <p style={{ fontSize: "0.72rem", fontWeight: 600, color: "var(--success)", marginBottom: "0.2rem" }}>STRENGTHS</p>
+                                {q.feedback.strengths.map((s, idx) => (
+                                  <p key={idx} style={{ fontSize: "0.8rem", color: "var(--text-secondary)" }}>✓ {s}</p>
+                                ))}
+                              </div>
+                            )}
+
+                            {q.feedback.improvements.length > 0 && (
+                              <div>
+                                <p style={{ fontSize: "0.72rem", fontWeight: 600, color: "var(--warning)", marginBottom: "0.2rem" }}>HOW TO IMPROVE</p>
+                                {q.feedback.improvements.map((imp, idx) => (
+                                  <p key={idx} style={{ fontSize: "0.8rem", color: "var(--text-secondary)" }}>• {imp}</p>
+                                ))}
+                              </div>
+                            )}
+
+                            {q.feedback.follow_up_questions.length > 0 && (
+                              <div style={{ padding: "0.625rem", background: "var(--bg-card)", borderRadius: "var(--radius)", borderLeft: "3px solid var(--info)" }}>
+                                <p style={{ fontSize: "0.72rem", fontWeight: 600, color: "var(--info)", marginBottom: "0.25rem" }}>LIKELY FOLLOW-UP QUESTIONS</p>
+                                {q.feedback.follow_up_questions.map((fq, idx) => (
+                                  <p key={idx} style={{ fontSize: "0.8rem", color: "var(--text-primary)" }}>? {fq}</p>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
                     </div>
                   )}
                 </div>

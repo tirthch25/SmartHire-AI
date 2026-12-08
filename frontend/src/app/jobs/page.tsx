@@ -373,6 +373,25 @@ function JobsContent() {
     }
   }
 
+  async function trackCurrentJob() {
+    if (!selectedJob) return;
+    const job = jobs.find(j => j.id === selectedJob);
+    if (!job) return;
+    try {
+      await api.post("/tracker/create", {
+        role_title: job.title,
+        company: job.company || undefined,
+        job_id: job.id,
+        resume_id: selectedResume || undefined,
+        ats_score: atsResult?.overall_score,
+        stage: "saved",
+      });
+      setToast({ msg: `Pinned "${job.title}" to your Application Tracker!`, type: "success" });
+    } catch (err) {
+      setToast({ msg: err instanceof ApiError ? err.detail : "Could not track application", type: "error" });
+    }
+  }
+
   return (
     <AppShell>
       <div style={{ display: "flex", flexDirection: "column", gap: "1.5rem" }}>
@@ -649,7 +668,10 @@ function JobsContent() {
                       : "Low match — significant improvements recommended"}
                   </p>
                 </div>
-                <button className="btn btn-secondary btn-sm" onClick={exportPDF}>↓ Export PDF</button>
+                <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
+                  <button className="btn btn-secondary btn-sm" onClick={trackCurrentJob}>📌 Track Application</button>
+                  <button className="btn btn-secondary btn-sm" onClick={exportPDF}>↓ Export PDF</button>
+                </div>
               </div>
 
               {/* Components + Keywords */}

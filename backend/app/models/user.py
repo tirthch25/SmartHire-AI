@@ -80,6 +80,9 @@ class User(Base):
     interview_sessions: Mapped[list["InterviewSession"]] = relationship(  # type: ignore[name-defined]
         "InterviewSession", back_populates="user", cascade="all, delete-orphan", lazy="select"
     )
+    applications: Mapped[list["Application"]] = relationship(  # type: ignore[name-defined]
+        "Application", back_populates="user", cascade="all, delete-orphan", lazy="select"
+    )
 
     def __repr__(self) -> str:
         return f"<User id={self.id} email={self.email}>"

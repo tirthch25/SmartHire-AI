@@ -201,3 +201,43 @@ def test_resume_tailor_simulation_and_pdf_export():
     )
     assert pdf_bytes.startswith(b"%PDF-")
     assert len(pdf_bytes) > 500
+
+
+async def test_phase2_v2_endpoints_require_auth():
+    """Interview answer evaluator and Application Tracker routes must reject unauthenticated callers."""
+    import uuid
+    from app.main import app
+
+    sid = str(uuid.uuid4())
+    aid = str(uuid.uuid4())
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        eval_resp = await ac.post(
+            f"/api/v1/interview/{sid}/questions/1/evaluate",
+            json={"answer": "I led the API redesign and cut p95 latency by 40%."},
+        )
+        t_list = await ac.get("/api/v1/tracker/list")
+        t_create = await ac.post("/api/v1/tracker/create", json={"role_title": "Engineer"})
+        t_patch = await ac.patch(f"/api/v1/tracker/{aid}", json={"stage": "applied"})
+        t_del = await ac.delete(f"/api/v1/tracker/{aid}")
+
+    assert eval_resp.status_code in (401, 403)
+    assert t_list.status_code in (401, 403)
+    assert t_create.status_code in (401, 403)
+    assert t_patch.status_code in (401, 403)
+    assert t_del.status_code in (401, 403)
+
+
+def test_interview_answer_evaluator_fallback():
+    """Interview answer evaluator should grade answers cleanly even if Gemini fails."""
+    from app.services.interview_generator import InterviewGenerator
+
+    res = InterviewGenerator._fallback_evaluation(
+        user_answer="I designed and deployed a distributed Redis cache in Python that reduced API latency by 45% across 10k users.",
+        category="Technical",
+    )
+    assert 0 <= res["score"] <= 10
+    assert 0 <= res["star_score"] <= 10
+    assert 0 <= res["clarity_score"] <= 10
+    assert 0 <= res["technical_score"] <= 10
+    assert len(res["strengths"]) >= 1
+    assert len(res["follow_up_questions"]) >= 1

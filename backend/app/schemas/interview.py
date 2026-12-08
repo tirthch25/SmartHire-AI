@@ -9,6 +9,18 @@ from typing import List, Optional
 from pydantic import BaseModel, Field
 
 
+class AnswerFeedback(BaseModel):
+    """Structured AI evaluation of a candidate's practice answer."""
+    score: float = Field(ge=0, le=10)
+    star_score: float = Field(ge=0, le=10)
+    clarity_score: float = Field(ge=0, le=10)
+    technical_score: float = Field(ge=0, le=10)
+    strengths: List[str] = []
+    improvements: List[str] = []
+    follow_up_questions: List[str] = []
+    evaluated_at: str
+
+
 class Question(BaseModel):
     """A single generated interview question."""
     id: int
@@ -17,6 +29,21 @@ class Question(BaseModel):
     difficulty: str  # easy | medium | hard
     hints: Optional[List[str]] = None
     sample_answer: Optional[str] = None
+    user_answer: Optional[str] = None
+    feedback: Optional[AnswerFeedback] = None
+
+
+class EvaluateAnswerRequest(BaseModel):
+    """Request body for evaluating a user's practice answer."""
+    answer: str = Field(min_length=15, max_length=6000)
+
+
+class EvaluateAnswerResponse(BaseModel):
+    """Response after grading and persisting a practice answer."""
+    session_id: uuid.UUID
+    question_id: int
+    user_answer: str
+    feedback: AnswerFeedback
 
 
 class InterviewSessionCreate(BaseModel):
