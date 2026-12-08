@@ -1,0 +1,18 @@
+{
+  "manifest_version": 3,
+  "name": "SmartHire AI — Job Match Copilot",
+  "version": "2.2.0",
+  "description": "Score your resume against any open job tab, spot missing keywords, and pin roles to your SmartHire AI Tracker.",
+  "permissions": [
+    "activeTab",
+    "storage",
+    "scripting"
+  ],
+  "host_permissions": [
+    "https://smarthire-ai-sigma.vercel.app/*"
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "SmartHire AI — Match Active Job"
+  }
+}

@@ -50,7 +50,7 @@ export default function ResumeTailorPanel({
   onNotify,
 }: ResumeTailorPanelProps) {
   const [generating, setGenerating] = useState(false);
-  const [exporting, setExporting] = useState(false);
+  const [exportingFmt, setExportingFmt] = useState<"pdf" | "docx" | null>(null);
   const [simulating, setSimulating] = useState(false);
   const [tailorData, setTailorData] = useState<TailorData | null>(null);
 
@@ -136,10 +136,14 @@ export default function ResumeTailorPanel({
     }
   }
 
-  async function handleExportTailoredPdf() {
-    setExporting(true);
+  async function handleExportTailored(format: "pdf" | "docx") {
+    setExportingFmt(format);
     try {
-      await api.downloadPost(`/resume/${resumeId}/tailor/export`, {
+      const endpoint =
+        format === "docx"
+          ? `/resume/${resumeId}/tailor/export-docx`
+          : `/resume/${resumeId}/tailor/export`;
+      await api.downloadPost(endpoint, {
         tailored_summary: useSummary ? summaryText : undefined,
         accepted_bullets: rewrites
           .filter((b) => acceptedIds.has(b.id))
@@ -150,11 +154,11 @@ export default function ResumeTailorPanel({
           })),
         added_skills: Array.from(selectedSkills),
       });
-      onNotify("Tailored PDF resume downloaded!", "success");
+      onNotify(`Tailored ${format.toUpperCase()} resume downloaded!`, "success");
     } catch (err) {
-      onNotify(err instanceof ApiError ? err.detail : "Could not export tailored PDF", "error");
+      onNotify(err instanceof ApiError ? err.detail : `Could not export tailored ${format.toUpperCase()}`, "error");
     } finally {
-      setExporting(false);
+      setExportingFmt(null);
     }
   }
 
@@ -248,13 +252,22 @@ export default function ResumeTailorPanel({
             )}
             {simulating && <span style={{ fontSize: "0.75rem", color: "var(--text-muted)" }}>…</span>}
           </div>
-          <button
-            className="btn btn-primary btn-sm"
-            onClick={handleExportTailoredPdf}
-            disabled={exporting}
-          >
-            {exporting ? "Building PDF…" : "↓ Download Tailored PDF"}
-          </button>
+          <div style={{ display: "flex", gap: "0.5rem" }}>
+            <button
+              className="btn btn-primary btn-sm"
+              onClick={() => handleExportTailored("pdf")}
+              disabled={exportingFmt !== null}
+            >
+              {exportingFmt === "pdf" ? "Building PDF…" : "↓ Tailored PDF"}
+            </button>
+            <button
+              className="btn btn-secondary btn-sm"
+              onClick={() => handleExportTailored("docx")}
+              disabled={exportingFmt !== null}
+            >
+              {exportingFmt === "docx" ? "Building DOCX…" : "↓ Tailored DOCX"}
+            </button>
+          </div>
         </div>
       </div>
 

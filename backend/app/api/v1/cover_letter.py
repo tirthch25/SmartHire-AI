@@ -10,10 +10,15 @@ Endpoints:
     GET    /cover-letter/{letter_id}/export    Export as PDF for authenticated download
 """
 
+import asyncio
+import json
+import threading
 import uuid
+from queue import Empty, SimpleQueue
 
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi.responses import StreamingResponse
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -167,6 +172,130 @@ async def generate_cover_letter(
         "status": "pending",
         "message": f"Cover letter generation started. Poll /cover-letter/status/{task.id}",
     }
+
+
+@router.post(
+    "/stream",
+    summary="Stream a personalized cover letter in real time via SSE",
+)
+async def stream_cover_letter(
+    body: CoverLetterCreate,
+    user_id: str = Depends(get_current_user_id),
+    db: AsyncSession = Depends(get_db),
+) -> StreamingResponse:
+    """
+    Generate and stream cover letter tokens immediately over Server-Sent Events (`text/event-stream`),
+    saving the completed CoverLetter row at stream completion.
+    """
+    from app.core.database import AsyncSessionFactory
+    from app.services.cover_letter_generator import cover_letter_generator
+
+    resume_res = await db.execute(
+        select(Resume).where(Resume.id == str(body.resume_id), Resume.user_id == user_id)
+    )
+    resume = resume_res.scalar_one_or_none()
+    if not resume:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Resume not found")
+    if not resume.parsed_data:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Resume must be fully processed before generating a cover letter",
+        )
+
+    job_res = await db.execute(
+        select(Job).where(Job.id == str(body.job_id), Job.user_id == user_id)
+    )
+    job = job_res.scalar_one_or_none()
+    if not job:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Job not found")
+
+    resume_parsed = resume.parsed_data
+    job_parsed = job.parsed_data or {
+        "title": job.title,
+        "company": job.company,
+        "required_skills": job.required_skills or [],
+        "tech_stack": [],
+        "key_responsibilities": [],
+    }
+
+    async def event_stream():
+        chunk_queue: SimpleQueue[tuple[str, str]] = SimpleQueue()
+
+        def producer() -> None:
+            try:
+                for token in cover_letter_generator.stream_tokens(
+                    resume_parsed=resume_parsed,
+                    job_parsed=job_parsed,
+                    tone=body.tone,
+                    highlights=body.highlights,
+                    word_limit=body.word_limit,
+                ):
+                    chunk_queue.put(("chunk", token))
+            except Exception as exc:
+                chunk_queue.put(("error", str(exc)))
+            finally:
+                chunk_queue.put(("end", ""))
+
+        threading.Thread(target=producer, daemon=True).start()
+        collected: list[str] = []
+
+        while True:
+            try:
+                kind, payload = chunk_queue.get_nowait()
+            except Empty:
+                await asyncio.sleep(0.03)
+                continue
+
+            if kind == "chunk":
+                collected.append(payload)
+                yield f"data: {json.dumps({'type': 'chunk', 'text': payload})}\n\n"
+            elif kind == "error":
+                yield f"data: {json.dumps({'type': 'error', 'message': payload})}\n\n"
+                return
+            elif kind == "end":
+                break
+
+        final_text = cover_letter_generator._clean_content("".join(collected))
+        async with AsyncSessionFactory() as save_db:
+            letter = CoverLetter(
+                id=uuid.uuid4(),
+                user_id=user_id,
+                resume_id=body.resume_id,
+                job_id=body.job_id,
+                content=final_text,
+                tone=body.tone,
+            )
+            save_db.add(letter)
+            await save_db.commit()
+            await save_db.refresh(letter)
+
+            from app.services.analytics_service import analytics_service
+
+            await analytics_service.invalidate_user_cache(user_id)
+
+            done_payload = {
+                "type": "done",
+                "letter": {
+                    "id": str(letter.id),
+                    "content": letter.content,
+                    "tone": letter.tone,
+                    "word_count": len(letter.content.split()),
+                    "job_id": str(letter.job_id) if letter.job_id else None,
+                    "resume_id": str(letter.resume_id) if letter.resume_id else None,
+                    "created_at": letter.created_at.isoformat(),
+                },
+            }
+            yield f"data: {json.dumps(done_payload)}\n\n"
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 @router.get(

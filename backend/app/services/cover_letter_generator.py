@@ -15,6 +15,7 @@ Output:
 """
 
 import re
+from collections.abc import Generator
 from typing import Optional
 
 import google.generativeai as genai
@@ -81,28 +82,15 @@ class CoverLetterGenerator:
     def __init__(self):
         self._model = genai.GenerativeModel(settings.GEMINI_MODEL)
 
-    def generate(
+    def _build_prompt(
         self,
         resume_parsed: dict,
         job_parsed: dict,
         tone: str = "professional",
         highlights: Optional[list[str]] = None,
         word_limit: int = 400,
-    ) -> str:
-        """
-        Generate a personalized cover letter.
-
-        Args:
-            resume_parsed: Candidate's structured resume data.
-            job_parsed: Structured job description data.
-            tone: Writing tone (professional/confident/enthusiastic/formal).
-            highlights: Specific achievements or points to emphasize.
-            word_limit: Target word count.
-
-        Returns:
-            Cover letter as a string (plain text, formatted with paragraphs).
-        """
-        # Build prompt context
+    ) -> tuple[str, str]:
+        """Construct the formatted cover letter prompt and return `(prompt, candidate_name)`."""
         candidate_name = resume_parsed.get("name") or "the candidate"
         skills_str = ", ".join(resume_parsed.get("skills", [])[:12]) or "software development"
         education = self._format_education(resume_parsed.get("education", []))
@@ -128,6 +116,24 @@ class CoverLetterGenerator:
             tone=f"{tone.capitalize()} — {tone_instruction}",
             word_limit=word_limit,
         )
+        return prompt, candidate_name
+
+    def generate(
+        self,
+        resume_parsed: dict,
+        job_parsed: dict,
+        tone: str = "professional",
+        highlights: Optional[list[str]] = None,
+        word_limit: int = 400,
+    ) -> str:
+        """Generate a personalized cover letter synchronously."""
+        prompt, candidate_name = self._build_prompt(
+            resume_parsed=resume_parsed,
+            job_parsed=job_parsed,
+            tone=tone,
+            highlights=highlights,
+            word_limit=word_limit,
+        )
 
         logger.info(
             "Generating cover letter with Gemini",
@@ -140,15 +146,12 @@ class CoverLetterGenerator:
             response = self._model.generate_content(
                 prompt,
                 generation_config=genai.GenerationConfig(
-                    temperature=0.7,        # Higher for more creative, natural writing
+                    temperature=0.7,
                     max_output_tokens=2048,
                 ),
             )
 
-            content = response.text.strip()
-
-            # Basic cleanup
-            content = self._clean_content(content)
+            content = self._clean_content(response.text.strip())
 
             logger.info(
                 "Cover letter generated",
@@ -161,6 +164,46 @@ class CoverLetterGenerator:
         except Exception as e:
             logger.error("Cover letter generation failed", error=str(e))
             return self._fallback_letter(candidate_name, job_parsed)
+
+    def stream_tokens(
+        self,
+        resume_parsed: dict,
+        job_parsed: dict,
+        tone: str = "professional",
+        highlights: Optional[list[str]] = None,
+        word_limit: int = 400,
+    ) -> Generator[str, None, None]:
+        """Yield generated cover letter text chunks cleanly for real-time SSE streaming."""
+        prompt, candidate_name = self._build_prompt(
+            resume_parsed=resume_parsed,
+            job_parsed=job_parsed,
+            tone=tone,
+            highlights=highlights,
+            word_limit=word_limit,
+        )
+
+        try:
+            response = self._model.generate_content(
+                prompt,
+                generation_config=genai.GenerationConfig(
+                    temperature=0.7,
+                    max_output_tokens=2048,
+                ),
+                stream=True,
+            )
+            emitted = False
+            for chunk in response:
+                text = getattr(chunk, "text", None) or ""
+                if text:
+                    emitted = True
+                    yield text
+            if not emitted:
+                yield self._fallback_letter(candidate_name, job_parsed)
+        except Exception as exc:
+            logger.warning("Gemini streaming failed; streaming fallback letter", error=str(exc))
+            fallback = self._fallback_letter(candidate_name, job_parsed)
+            for idx in range(0, len(fallback), 36):
+                yield fallback[idx : idx + 36]
 
     @staticmethod
     def _format_education(education: list) -> str:

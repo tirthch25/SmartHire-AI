@@ -82,8 +82,15 @@ export default function ResumePage() {
   }, []);
 
   async function uploadFile(file: File) {
-    if (file.type !== "application/pdf") {
-      setToast({ msg: "Only PDF files are accepted", type: "error" }); return;
+    const DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+    const lowerName = file.name.toLowerCase();
+    const validType =
+      file.type === "application/pdf" ||
+      file.type === DOCX_MIME ||
+      lowerName.endsWith(".pdf") ||
+      lowerName.endsWith(".docx");
+    if (!validType) {
+      setToast({ msg: "Only PDF and DOCX files are accepted", type: "error" }); return;
     }
     if (file.size > 10 * 1024 * 1024) {
       setToast({ msg: "File must be under 10 MB", type: "error" }); return;
@@ -167,7 +174,7 @@ export default function ResumePage() {
         <div>
           <h1>Resumes</h1>
           <p style={{ color: "var(--text-muted)", fontSize: "0.875rem", marginTop: "0.25rem" }}>
-            Upload your PDF resume to get ATS scores and AI-powered insights
+            Upload your PDF or DOCX resume to get ATS scores and AI-powered insights
           </p>
         </div>
 
@@ -187,16 +194,16 @@ export default function ResumePage() {
             transition: "all var(--transition)",
           }}
         >
-          <input ref={fileRef} type="file" accept=".pdf" style={{ display: "none" }}
+          <input ref={fileRef} type="file" accept=".pdf,.docx" style={{ display: "none" }}
             onChange={e => { const f = e.target.files?.[0]; if (f) uploadFile(f); e.target.value = ""; }} />
           <div style={{ fontSize: "2.5rem", marginBottom: "1rem" }}>
             {uploading ? <span className="animate-spin" style={{ display: "inline-block" }}>⟳</span> : "📂"}
           </div>
           <p style={{ color: "var(--text-primary)", fontWeight: 500 }}>
-            {uploading ? "Uploading..." : "Drop your PDF here or click to browse"}
+            {uploading ? "Uploading..." : "Drop your PDF or DOCX here or click to browse"}
           </p>
           <p style={{ color: "var(--text-muted)", fontSize: "0.8125rem", marginTop: "0.375rem" }}>
-            PDF only · Max 10 MB
+            PDF or DOCX · Max 10 MB
           </p>
         </div>
 

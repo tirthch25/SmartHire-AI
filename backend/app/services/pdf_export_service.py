@@ -524,6 +524,123 @@ class PDFExportService:
         doc.build(story)
         return buffer.getvalue()
 
+    def build_tailored_resume_docx(
+        self,
+        resume_parsed: dict[str, Any],
+        tailored_summary: Optional[str] = None,
+        accepted_bullets: Optional[list[dict[str, Any]]] = None,
+        added_skills: Optional[list[str]] = None,
+    ) -> bytes:
+        """
+        Build an editable, single-column ATS-safe Microsoft Word (.docx) resume
+        incorporating accepted tailoring edits.
+        """
+        from docx import Document
+        from docx.shared import Inches, Pt, RGBColor
+
+        from app.services.resume_tailor import resume_tailor_service
+
+        updated, _ = resume_tailor_service.build_tailored_resume(
+            resume_parsed=resume_parsed,
+            base_text="",
+            tailored_summary=tailored_summary,
+            accepted_bullets=accepted_bullets,
+            added_skills=added_skills,
+        )
+
+        doc = Document()
+        for section in doc.sections:
+            section.top_margin = Inches(0.65)
+            section.bottom_margin = Inches(0.65)
+            section.left_margin = Inches(0.7)
+            section.right_margin = Inches(0.7)
+
+        name_p = doc.add_paragraph()
+        name_p.paragraph_format.space_after = Pt(2)
+        name_run = name_p.add_run(str(updated.get("name") or "Candidate Resume"))
+        name_run.bold = True
+        name_run.font.size = Pt(18)
+
+        contact_items = [
+            str(updated[k]).strip()
+            for k in ("email", "phone", "linkedin", "github")
+            if updated.get(k)
+        ]
+        if contact_items:
+            cp = doc.add_paragraph("  |  ".join(contact_items))
+            cp.paragraph_format.space_after = Pt(8)
+            for run in cp.runs:
+                run.font.size = Pt(9.5)
+                run.font.color.rgb = RGBColor(0x6B, 0x72, 0x80)
+
+        def add_heading_bar(title: str) -> None:
+            hp = doc.add_paragraph()
+            hp.paragraph_format.space_before = Pt(8)
+            hp.paragraph_format.space_after = Pt(3)
+            hr = hp.add_run(title)
+            hr.bold = True
+            hr.font.size = Pt(11)
+            hr.font.color.rgb = RGBColor(0xB4, 0x53, 0x09)
+
+        if updated.get("summary"):
+            add_heading_bar("PROFESSIONAL SUMMARY")
+            sp = doc.add_paragraph(str(updated["summary"]))
+            sp.paragraph_format.space_after = Pt(4)
+
+        if updated.get("skills"):
+            add_heading_bar("TECHNICAL SKILLS")
+            skp = doc.add_paragraph(", ".join(str(s) for s in updated["skills"][:35]))
+            skp.paragraph_format.space_after = Pt(4)
+
+        experiences = [e for e in (updated.get("experience") or []) if isinstance(e, dict)]
+        if experiences:
+            add_heading_bar("EXPERIENCE")
+            for exp in experiences:
+                title = str(exp.get("title") or "Role")
+                company = str(exp.get("company") or "")
+                dates = " – ".join(str(d) for d in (exp.get("start_date"), exp.get("end_date")) if d)
+                rp = doc.add_paragraph()
+                rp.paragraph_format.space_before = Pt(4)
+                rp.paragraph_format.space_after = Pt(2)
+                rr = rp.add_run(f"{title}" + (f" — {company}" if company else ""))
+                rr.bold = True
+                if dates:
+                    dr = rp.add_run(f" ({dates})")
+                    dr.font.color.rgb = RGBColor(0x6B, 0x72, 0x80)
+
+                achievements = [str(a).strip() for a in (exp.get("achievements") or []) if str(a).strip()]
+                if achievements:
+                    for ach in achievements[:6]:
+                        bp = doc.add_paragraph(ach, style="List Bullet")
+                        bp.paragraph_format.space_after = Pt(1.5)
+                elif exp.get("description"):
+                    doc.add_paragraph(str(exp["description"]))
+
+        projects = [p for p in (updated.get("projects") or []) if isinstance(p, dict)]
+        if projects:
+            add_heading_bar("PROJECTS")
+            for proj in projects[:4]:
+                pname = str(proj.get("name") or "Project")
+                techs = ", ".join(str(t) for t in (proj.get("technologies") or [])[:6])
+                pp = doc.add_paragraph()
+                pp.paragraph_format.space_after = Pt(2)
+                pr = pp.add_run(pname + (f" ({techs})" if techs else ""))
+                pr.bold = True
+                if proj.get("description"):
+                    doc.add_paragraph(str(proj["description"]), style="List Bullet")
+
+        education = [ed for ed in (updated.get("education") or []) if isinstance(ed, dict)]
+        if education:
+            add_heading_bar("EDUCATION")
+            for ed in education[:3]:
+                parts = [str(ed[k]).strip() for k in ("degree", "field", "institution", "year") if ed.get(k)]
+                if parts:
+                    doc.add_paragraph(" · ".join(parts))
+
+        out = io.BytesIO()
+        doc.save(out)
+        return out.getvalue()
+
 
 # Module-level singleton
 pdf_export_service = PDFExportService()

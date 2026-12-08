@@ -121,7 +121,10 @@ class Settings(BaseSettings):
 
     # ── File Upload ───────────────────────────────────────────
     MAX_UPLOAD_SIZE_BYTES: int = 10 * 1024 * 1024  # 10 MB
-    ALLOWED_CONTENT_TYPES: List[str] = ["application/pdf"]
+    ALLOWED_CONTENT_TYPES: List[str] = [
+        "application/pdf",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ]
 
     # ── CORS ──────────────────────────────────────────────────
     # Regex pattern for allowed origins — supports Vercel preview URLs.

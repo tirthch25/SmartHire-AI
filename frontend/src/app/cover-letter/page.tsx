@@ -8,7 +8,7 @@ import Link from "next/link";
 import AppShell from "@/components/AppShell";
 import TaskProgressCard from "@/components/TaskProgressCard";
 import Toast from "@/components/Toast";
-import { api, ApiError } from "@/lib/api";
+import { api, ApiError, getAccessToken } from "@/lib/api";
 import { isAbortError, pollTaskStatus } from "@/lib/polling";
 import { fetchJobs, fetchResumes } from "@/lib/workspace";
 
@@ -29,6 +29,7 @@ export default function CoverLetterPage() {
   const [letters, setLetters] = useState<LetterSummary[]>([]);
   const [activeLetter, setActiveLetter] = useState<Letter | null>(null);
   const [loading, setLoading] = useState(false);
+  const [streamingText, setStreamingText] = useState("");
   const [dataReady, setDataReady] = useState(false);
   const [taskState, setTaskState] = useState<{ progress: number; message: string }>({
     progress: 10,
@@ -98,11 +99,79 @@ export default function CoverLetterPage() {
 
     setLoading(true);
     setActiveLetter(null);
+    setStreamingText("");
     setRevealedCount(null);
     setEditing(false);
-    setTaskState({ progress: 10, message: "Analyzing resume highlights & job requirements…" });
+    setTaskState({ progress: 10, message: "Connecting to live AI stream…" });
     try {
       const highlights = form.highlights.split("\n").map(s=>s.trim()).filter(Boolean);
+      const baseUrl = process.env.NEXT_PUBLIC_API_URL ?? "/api/v1";
+      const token = getAccessToken();
+
+      const streamResp = await fetch(`${baseUrl}/cover-letter/stream`, {
+        method: "POST",
+        signal: controller.signal,
+        headers: {
+          "Content-Type": "application/json",
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({
+          resume_id: form.resume_id,
+          job_id: form.job_id,
+          tone: form.tone,
+          word_limit: form.word_limit,
+          highlights,
+        }),
+      });
+
+      if (streamResp.ok && streamResp.body) {
+        const reader = streamResp.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        let finishedLetter: Letter | null = null;
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const events = buffer.split("\n\n");
+          buffer = events.pop() ?? "";
+
+          for (const evt of events) {
+            const dataLine = evt.split("\n").find((l) => l.startsWith("data:"));
+            if (!dataLine) continue;
+            const parsed = JSON.parse(dataLine.slice(5).trim()) as {
+              type: "chunk" | "done" | "error";
+              text?: string;
+              message?: string;
+              letter?: Letter;
+            };
+            if (parsed.type === "chunk" && parsed.text) {
+              setStreamingText((prev) => prev + parsed.text);
+            } else if (parsed.type === "done" && parsed.letter) {
+              finishedLetter = parsed.letter;
+            } else if (parsed.type === "error") {
+              throw new Error(parsed.message || "Streaming error");
+            }
+          }
+        }
+
+        if (finishedLetter) {
+          setStreamingText("");
+          setActiveLetter(finishedLetter);
+          setEditContent(finishedLetter.content);
+          setLetters(prev => [{
+            id: finishedLetter.id,
+            tone: finishedLetter.tone,
+            word_count: finishedLetter.word_count,
+            created_at: finishedLetter.created_at,
+          }, ...prev]);
+          setToast({ msg: "Cover letter ready!", type: "success" });
+          return;
+        }
+      }
+
+      // Fallback to Celery polling if streaming endpoint returns non-OK or no body
       const res = await api.post<{ letter_id: string; task_id: string }>("/cover-letter/generate", {
         resume_id: form.resume_id, job_id: form.job_id,
         tone: form.tone, word_limit: form.word_limit, highlights,
@@ -124,6 +193,7 @@ export default function CoverLetterPage() {
       setToast({ msg: "Cover letter ready!", type: "success" });
     } catch (err) {
       if (isAbortError(err)) return;
+      setStreamingText("");
       setToast({ msg: err instanceof Error ? err.message : "Could not generate cover letter", type: "error" });
     } finally { setLoading(false); }
   }
@@ -250,7 +320,7 @@ export default function CoverLetterPage() {
             </div>
           )}
 
-          {loading && (
+          {loading && !streamingText && (
             <div style={{ flex: 1, display: "flex", flexDirection: "column", justifyContent: "center" }}>
               <TaskProgressCard
                 title="Writing Your Cover Letter"
@@ -258,6 +328,20 @@ export default function CoverLetterPage() {
                 message={taskState.message}
                 subtitle={`Target length: ~${form.word_limit} words`}
               />
+            </div>
+          )}
+
+          {loading && streamingText && (
+            <div className="card animate-fade-in" style={{ flex: 1, overflow: "auto", display: "flex", flexDirection: "column", gap: "0.75rem" }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                <span className="badge badge-accent">Streaming live…</span>
+                <span style={{ fontSize: "0.75rem", color: "var(--text-muted)" }}>
+                  {streamingText.split(/\s+/).filter(Boolean).length} words
+                </span>
+              </div>
+              <div style={{ fontSize: "0.9375rem", lineHeight: 1.8, color: "var(--text-primary)", whiteSpace: "pre-wrap" }}>
+                {streamingText}
+              </div>
             </div>
           )}
 

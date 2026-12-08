@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SmartHire AI</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <div class="container">
+    <header class="header">
+      <div class="brand">
+        <span class="logo">S</span>
+        <span class="title">SmartHire AI</span>
+      </div>
+      <button id="logoutBtn" class="link-btn hidden" title="Sign out">Sign out</button>
+    </header>
+
+    <!-- Login View -->
+    <section id="loginView" class="card">
+      <h2>Sign in to match jobs</h2>
+      <p class="muted">Compare open job listings against your SmartHire resumes.</p>
+      <form id="loginForm" class="stack">
+        <input id="emailInput" type="email" placeholder="Email" required />
+        <input id="passwordInput" type="password" placeholder="Password" required />
+        <details class="advanced">
+          <summary>Custom server URL</summary>
+          <input id="apiBaseInput" type="url" value="https://smarthire-ai-sigma.vercel.app" />
+        </details>
+        <button type="submit" id="loginBtn" class="btn-primary">Sign In →</button>
+      </form>
+      <p id="loginError" class="error hidden"></p>
+    </section>
+
+    <!-- Main Workspace View -->
+    <section id="mainView" class="stack hidden">
+      <div class="card stack">
+        <label for="resumeSelect" class="label">Active Resume</label>
+        <select id="resumeSelect"></select>
+        <button id="matchBtn" class="btn-primary">Match Open Job Tab →</button>
+        <p id="statusMsg" class="muted hidden"></p>
+      </div>
+
+      <div id="resultCard" class="card stack hidden">
+        <div class="score-row">
+          <div>
+            <div id="jobTitleEl" class="job-title"></div>
+            <div id="jobCompanyEl" class="muted"></div>
+          </div>
+          <div id="scoreBadge" class="score-badge">--</div>
+        </div>
+
+        <div>
+          <div class="label">Missing Keywords</div>
+          <div id="missingChips" class="chips"></div>
+        </div>
+
+        <div class="actions">
+          <button id="trackBtn" class="btn-secondary">📌 Pin to Tracker</button>
+          <button id="openAppBtn" class="btn-primary">Open Tailor ↗</button>
+        </div>
+      </div>
+
+      <p id="mainError" class="error hidden"></p>
+    </section>
+  </div>
+  <script src="popup.js"></script>
+</body>
+</html>

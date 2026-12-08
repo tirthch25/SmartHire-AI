@@ -112,16 +112,20 @@ async def upload_resume(
     """
     from app.core.config import settings
 
+    DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    ext = (file.filename or "").lower().rsplit(".", 1)[-1] if "." in (file.filename or "") else ""
+    inferred_type = DOCX_MIME if ext == "docx" else (file.content_type or "application/pdf")
+
     # Validate content type
-    if file.content_type not in settings.ALLOWED_CONTENT_TYPES:
+    if file.content_type not in settings.ALLOWED_CONTENT_TYPES and inferred_type != DOCX_MIME:
         raise HTTPException(
             status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
-            detail=f"Only PDF files are accepted. Received: {file.content_type}",
+            detail=f"Only PDF and DOCX files are accepted. Received: {file.content_type}",
         )
 
     # Read file bytes and validate size
-    pdf_bytes = await file.read()
-    file_size = len(pdf_bytes)
+    file_bytes = await file.read()
+    file_size = len(file_bytes)
 
     if file_size > settings.MAX_UPLOAD_SIZE_BYTES:
         max_mb = settings.MAX_UPLOAD_SIZE_BYTES / (1024 * 1024)
@@ -139,9 +143,10 @@ async def upload_resume(
     # Build S3 key and upload
     safe_filename = (file.filename or "resume.pdf").replace(" ", "_")
     s3_key = build_resume_key(user_id, safe_filename)
+    upload_mime = DOCX_MIME if (inferred_type == DOCX_MIME or safe_filename.lower().endswith(".docx")) else "application/pdf"
 
     try:
-        upload_bytes(pdf_bytes, s3_key, content_type="application/pdf")
+        upload_bytes(file_bytes, s3_key, content_type=upload_mime)
     except RuntimeError as e:
         logger.error("S3 upload failed during resume upload", error=str(e), user_id=user_id)
         raise HTTPException(
@@ -356,9 +361,15 @@ async def download_resume_file(
             detail="Could not download resume",
         ) from e
     filename = quote(resume.filename or "resume.pdf")
+    is_docx = (resume.filename or "").lower().endswith(".docx")
+    media_type = (
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        if is_docx
+        else "application/pdf"
+    )
     return Response(
         content=data,
-        media_type="application/pdf",
+        media_type=media_type,
         headers={
             "Content-Disposition": f"attachment; filename*=UTF-8''{filename}",
             "Cache-Control": "private, no-store",
@@ -533,6 +544,45 @@ async def export_tailored_resume(
     return Response(
         content=pdf_bytes,
         media_type="application/pdf",
+        headers={
+            "Content-Disposition": f"attachment; filename*=UTF-8''{safe_filename}",
+            "Cache-Control": "private, no-store",
+        },
+    )
+
+
+@router.post(
+    "/{resume_id}/tailor/export-docx",
+    summary="Download a tailored, editable Microsoft Word (.docx) resume",
+)
+async def export_tailored_resume_docx(
+    resume_id: uuid.UUID,
+    body: TailorExportRequest,
+    user_id: str = Depends(get_current_user_id),
+    db: AsyncSession = Depends(get_db),
+) -> Response:
+    """Generate and stream back an ATS-safe single-column tailored .docx resume."""
+    from app.services.pdf_export_service import pdf_export_service
+
+    resume = await _get_resume_or_404(db, str(resume_id), user_id)
+    if not resume.parsed_data:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Resume must finish processing before export.",
+        )
+
+    docx_bytes = pdf_export_service.build_tailored_resume_docx(
+        resume_parsed=resume.parsed_data,
+        tailored_summary=body.tailored_summary,
+        accepted_bullets=[b.model_dump() for b in body.accepted_bullets],
+        added_skills=body.added_skills,
+    )
+
+    base_name = (resume.filename or "resume").rsplit(".", 1)[0]
+    safe_filename = quote(f"{base_name}-tailored.docx")
+    return Response(
+        content=docx_bytes,
+        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         headers={
             "Content-Disposition": f"attachment; filename*=UTF-8''{safe_filename}",
             "Cache-Control": "private, no-store",

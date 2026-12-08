@@ -104,6 +104,44 @@ class PDFParser:
                 "Please provide a text-based PDF."
             )
 
+        return self._finalize_parse_result(raw_text, page_count)
+
+    def parse_docx(self, docx_bytes: bytes) -> PDFParseResult:
+        """Extract text and structural metadata from DOCX bytes."""
+        try:
+            from docx import Document
+
+            doc = Document(io.BytesIO(docx_bytes))
+            parts: list[str] = []
+            for para in doc.paragraphs:
+                text = para.text.strip()
+                if text:
+                    parts.append(text)
+            for table in doc.tables:
+                for row in table.rows:
+                    row_cells = [cell.text.strip() for cell in row.cells if cell.text.strip()]
+                    if row_cells:
+                        parts.append(" | ".join(dict.fromkeys(row_cells)))
+
+            raw_text = "\n".join(parts).strip()
+        except Exception as e:
+            logger.error("DOCX parsing failed", error=str(e))
+            raise ValueError(f"Failed to parse DOCX: {e}") from e
+
+        if not raw_text:
+            raise ValueError("No readable text found in the uploaded DOCX file.")
+
+        approx_pages = max(1, (len(raw_text.split()) + 399) // 400)
+        return self._finalize_parse_result(raw_text, approx_pages)
+
+    def parse_document(self, file_bytes: bytes, filename: str = "") -> PDFParseResult:
+        """Dispatch to DOCX or PDF parser based on filename or magic bytes."""
+        is_docx = filename.lower().endswith(".docx") or file_bytes[:2] == b"PK"
+        if is_docx and not filename.lower().endswith(".pdf"):
+            return self.parse_docx(file_bytes)
+        return self.parse(file_bytes)
+
+    def _finalize_parse_result(self, raw_text: str, page_count: int) -> PDFParseResult:
         word_count = len(raw_text.split())
         has_bullets = self._detect_bullet_points(raw_text)
         detected_sections = self._detect_sections(raw_text)
@@ -120,7 +158,7 @@ class PDFParser:
         }
 
         logger.info(
-            "PDF parsed successfully",
+            "Document parsed successfully",
             pages=page_count,
             words=word_count,
             sections=len(detected_sections),

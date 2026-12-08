@@ -241,3 +241,80 @@ def test_interview_answer_evaluator_fallback():
     assert 0 <= res["technical_score"] <= 10
     assert len(res["strengths"]) >= 1
     assert len(res["follow_up_questions"]) >= 1
+
+
+async def test_phase3_v2_endpoints_require_auth():
+    """Tailored DOCX export and cover letter SSE stream must reject unauthenticated callers."""
+    import uuid
+    from app.main import app
+
+    rid = str(uuid.uuid4())
+    jid = str(uuid.uuid4())
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        docx_resp = await ac.post(f"/api/v1/resume/{rid}/tailor/export-docx", json={})
+        stream_resp = await ac.post(
+            "/api/v1/cover-letter/stream",
+            json={"resume_id": rid, "job_id": jid, "tone": "professional"},
+        )
+
+    assert docx_resp.status_code in (401, 403)
+    assert stream_resp.status_code in (401, 403)
+
+
+def test_tailored_docx_export_and_docx_roundtrip_parse():
+    """Tailored DOCX generator should output valid Word bytes that parse_document recovers."""
+    import pytest
+
+    pytest.importorskip("docx")
+    from app.services.pdf_export_service import PDFExportService
+    from app.services.pdf_parser import PDFParser
+
+    resume_parsed = {
+        "name": "Jordan Lee",
+        "email": "jordan@example.com",
+        "summary": "Backend engineer focused on distributed systems.",
+        "skills": ["Python", "FastAPI", "PostgreSQL", "Docker"],
+        "experience": [
+            {
+                "title": "Software Engineer",
+                "company": "CloudScale",
+                "start_date": "2023",
+                "end_date": "Present",
+                "achievements": ["Built async FastAPI pipelines handling 5k req/s"],
+            }
+        ],
+    }
+
+    docx_bytes = PDFExportService().build_tailored_resume_docx(
+        resume_parsed=resume_parsed,
+        tailored_summary="Senior Python & FastAPI Engineer specializing in resilient APIs.",
+        added_skills=["Redis", "Kubernetes"],
+    )
+    assert docx_bytes.startswith(b"PK")
+
+    parsed = PDFParser().parse_document(docx_bytes, "jordan-tailored.docx")
+    assert "Jordan Lee" in parsed.raw_text
+    assert "Kubernetes" in parsed.raw_text
+    assert parsed.word_count >= 15
+
+
+def test_cover_letter_stream_tokens_fallback(monkeypatch):
+    """SSE stream generator should emit fallback chunks gracefully when Gemini fails."""
+    from app.services.cover_letter_generator import CoverLetterGenerator
+
+    gen = CoverLetterGenerator()
+
+    def fail_stream(*_args, **_kwargs):
+        raise RuntimeError("offline")
+
+    monkeypatch.setattr(gen._model, "generate_content", fail_stream)
+    chunks = list(
+        gen.stream_tokens(
+            resume_parsed={"name": "Jordan Lee", "skills": ["Python"]},
+            job_parsed={"title": "Backend Engineer", "company": "Acme"},
+        )
+    )
+    joined = "".join(chunks)
+    assert len(chunks) >= 2
+    assert "Jordan Lee" in joined
+    assert "Backend Engineer" in joined

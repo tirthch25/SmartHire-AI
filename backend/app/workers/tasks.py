@@ -120,10 +120,10 @@ def process_resume_upload(self: Task, resume_id: str) -> dict:
         # Step 1: Download from private Blob storage
         pdf_bytes = download_bytes(resume.s3_key)
 
-        _update_task_progress(self, 30, "Extracting text from PDF...")
+        _update_task_progress(self, 30, "Extracting text from resume...")
 
-        # Step 2: Parse PDF text
-        parse_result = pdf_parser.parse(pdf_bytes)
+        # Step 2: Parse PDF or DOCX text
+        parse_result = pdf_parser.parse_document(pdf_bytes, resume.filename)
         raw_text = parse_result.raw_text
 
         _update_task_progress(self, 55, "Analyzing resume with AI...")

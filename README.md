@@ -291,11 +291,11 @@ SmartHire-AI/
 │   │   │   ├── page.tsx          # Landing / home
 │   │   │   ├── login/
 │   │   │   ├── dashboard/
-│   │   │   ├── resume/
+│   │   │   ├── resume/           # Upload PDF/DOCX → Celery parse & ATS trigger
 │   │   │   ├── jobs/
 │   │   │   ├── tracker/          # Kanban application pipeline tracker
 │   │   │   ├── interview/        # Question generator + AI answer coach
-│   │   │   ├── cover-letter/
+│   │   │   ├── cover-letter/     # Live SSE streaming + editor + PDF export
 │   │   │   ├── profile/          # Account settings & usage stats
 │   │   │   └── admin/            # Role-gated admin trends & users
 │   │   ├── components/           # AppShell, Sidebar, Toast, ScoreRing, ProgressBar, TaskProgressCard, ResumeTailorPanel
@@ -303,6 +303,8 @@ SmartHire-AI/
 │   ├── Dockerfile
 │   ├── next.config.ts
 │   └── package.json
+│
+├── 🧩 extension/                 # Chrome Extension (Manifest V3 — match open job tabs)
 │
 ├── 🧪 tests/
 │   └── backend/                  # 7 pytest test suites
@@ -460,6 +462,7 @@ Full interactive docs at **`/api/docs`** (Swagger UI) · **`/api/redoc`** (ReDoc
 | `POST` | `/api/v1/resume/{id}/tailor` | Generate AI summary, bullet rewrites & skills to highlight |
 | `POST` | `/api/v1/resume/{id}/tailor/preview-score` | Live-simulate updated ATS score as edits are toggled |
 | `POST` | `/api/v1/resume/{id}/tailor/export` | Export tailored ATS-friendly resume PDF |
+| `POST` | `/api/v1/resume/{id}/tailor/export-docx` | Export tailored editable DOCX resume |
 | `POST` | `/api/v1/ats/analyze` | Trigger ATS scoring (→ Celery) |
 | `GET`  | `/api/v1/ats/score/{resume_id}` | Fetch latest ATS score breakdown |
 | `GET`  | `/api/v1/ats/status/{task_id}` | Poll Celery task status |
@@ -483,6 +486,7 @@ Full interactive docs at **`/api/docs`** (Swagger UI) · **`/api/redoc`** (ReDoc
 | `PATCH` | `/api/v1/tracker/{app_id}` | Move pipeline stage or update notes/dates |
 | `DELETE` | `/api/v1/tracker/{app_id}` | Delete a tracked application |
 | `POST` | `/api/v1/cover-letter/generate` | Generate cover letter (→ Celery) |
+| `POST` | `/api/v1/cover-letter/stream` | Stream cover letter tokens live via SSE |
 | `GET`  | `/api/v1/cover-letter/status/{task_id}` | Poll cover letter generation status |
 | `PUT`  | `/api/v1/cover-letter/{id}` | Edit a cover letter |
 | `GET`  | `/api/v1/cover-letter/list` | List all cover letters |
