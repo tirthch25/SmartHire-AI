@@ -25,6 +25,7 @@ CREATE TABLE users (
     full_name       VARCHAR(255)    NOT NULL,
     hashed_password VARCHAR(255)    NOT NULL,
     is_active       BOOLEAN         NOT NULL DEFAULT TRUE,
+    role            VARCHAR(20)     NOT NULL DEFAULT 'user',
     created_at      TIMESTAMPTZ     NOT NULL DEFAULT NOW(),
     updated_at      TIMESTAMPTZ     NOT NULL DEFAULT NOW()
 );
@@ -32,6 +33,7 @@ CREATE TABLE users (
 COMMENT ON TABLE  users                    IS 'Registered user accounts';
 COMMENT ON COLUMN users.hashed_password    IS 'bcrypt hash, 12 rounds';
 COMMENT ON COLUMN users.is_active          IS 'Soft-delete / account suspension flag';
+COMMENT ON COLUMN users.role               IS 'Access role: user | admin (added in migration 007)';
 
 -- ============================================================
 -- TABLE: resumes
@@ -50,11 +52,11 @@ CREATE TABLE resumes (
     created_at      TIMESTAMPTZ     NOT NULL DEFAULT NOW()
 );
 
-COMMENT ON TABLE  resumes               IS 'Uploaded PDF resumes with private Blob reference';
-COMMENT ON COLUMN resumes.s3_key        IS 'Private Blob object reference: resumes/{user_id}/{uuid}.pdf';
+COMMENT ON TABLE  resumes               IS 'Uploaded PDF and DOCX resumes with private Blob reference';
+COMMENT ON COLUMN resumes.s3_key        IS 'Private Blob object reference: resumes/{user_id}/{uuid}.{pdf|docx}';
 COMMENT ON COLUMN resumes.file_size     IS 'File size in bytes, max 10MB enforced by CHECK';
 COMMENT ON COLUMN resumes.parsed_data   IS 'Gemini-extracted structured entities (JSONB)';
-COMMENT ON COLUMN resumes.status        IS 'Celery processing status';
+COMMENT ON COLUMN resumes.status        IS 'Async processing status';
 
 -- ============================================================
 -- TABLE: jobs
@@ -136,6 +138,30 @@ COMMENT ON TABLE  interview_sessions            IS 'AI-generated interview quest
 COMMENT ON COLUMN interview_sessions.questions  IS 'Array of {id,question,category,difficulty,hints}';
 
 -- ============================================================
+-- TABLE: applications (migration 008)
+-- ============================================================
+CREATE TABLE applications (
+    id              UUID            PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id         UUID            NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    job_id          UUID            REFERENCES jobs(id) ON DELETE SET NULL,
+    resume_id       UUID            REFERENCES resumes(id) ON DELETE SET NULL,
+    role_title      VARCHAR(255)    NOT NULL,
+    company         VARCHAR(255),
+    stage           VARCHAR(24)     NOT NULL DEFAULT 'saved'
+                                    CHECK (stage IN ('saved','applied','screening','interview','offer','rejected')),
+    ats_score       DOUBLE PRECISION,
+    job_url         VARCHAR(2048),
+    notes           TEXT,
+    applied_at      TIMESTAMPTZ,
+    next_follow_up  TIMESTAMPTZ,
+    created_at      TIMESTAMPTZ     NOT NULL DEFAULT NOW(),
+    updated_at      TIMESTAMPTZ     NOT NULL DEFAULT NOW()
+);
+
+COMMENT ON TABLE  applications          IS 'Tracked job applications across Kanban pipeline stages';
+COMMENT ON COLUMN applications.stage    IS 'saved | applied | screening | interview | offer | rejected';
+
+-- ============================================================
 -- INDEXES
 -- ============================================================
 
@@ -164,6 +190,12 @@ CREATE INDEX idx_cl_created_at       ON cover_letters(created_at DESC);
 CREATE INDEX idx_is_user_id          ON interview_sessions(user_id);
 CREATE INDEX idx_is_resume_id        ON interview_sessions(resume_id);
 CREATE INDEX idx_is_created_at       ON interview_sessions(created_at DESC);
+
+-- applications
+CREATE INDEX ix_applications_user_id    ON applications(user_id);
+CREATE INDEX ix_applications_user_stage ON applications(user_id, stage);
+CREATE INDEX ix_applications_job_id     ON applications(job_id);
+CREATE INDEX ix_applications_resume_id  ON applications(resume_id);
 
 -- JSONB GIN indexes for fast querying of parsed data
 CREATE INDEX idx_resumes_parsed_data_gin  ON resumes USING GIN (parsed_data);
@@ -295,20 +327,26 @@ CREATE TRIGGER trg_cover_letters_updated_at
 
 ---
 
-## pgvector Embeddings
+## pgvector Embeddings & Row-Level Security
 
-Vectors are stored in the Supabase `vector_embeddings` table, keyed by resume/job UUID and owner UUID. JSONB metadata stores the source type and feature metadata.
-
+- Vectors are stored in `vector_embeddings` (`id`, `kind` in `'resume' | 'job'`, `user_id`, `embedding extensions.vector(384)`, `metadata jsonb`) via migration `002_pgvector_embeddings`.
 - **Model**: `all-MiniLM-L6-v2` → 384-dimensional vectors
 - **Distance metric**: Cosine similarity
 - **Used for**: Semantic job matching and experience relevance in ATS scoring
-- **Index**: HNSW cosine index
+- **Index**: HNSW cosine index (`extensions.vector_cosine_ops`)
+- **Row-Level Security**: Enabled on all application tables (`003_enable_rls`, `004_secure_alembic_version`, `008_add_applications_tracker`).
 
 ---
 
 ## Migration Strategy
 
-Database migrations are managed with **Alembic** (auto-generated from SQLAlchemy models).
+Database migrations are managed with **Alembic** (`001_initial` → `008_add_applications_tracker`):
+- `001_initial` — Core users, resumes, jobs, ats_analyses, cover_letters, interview_sessions
+- `002_pgvector_embeddings` — `extensions.vector(384)` + `vector_embeddings` HNSW table
+- `003_enable_rls` & `004_secure_alembic_version` — Supabase RLS hardening
+- `005_index_foreign_keys` & `006_sync_orm_schema` — Foreign-key indexes and ORM schema alignment
+- `007_add_user_role` — `users.role` column (`user | admin`)
+- `008_add_applications_tracker` — `applications` Kanban pipeline table + RLS
 
 ```bash
 # Generate a new migration

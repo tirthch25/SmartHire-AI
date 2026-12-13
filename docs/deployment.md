@@ -44,6 +44,7 @@ The app uses its own JWT authentication. The Supabase service-role key is not re
    | `BLOB_READ_WRITE_TOKEN` | Private Vercel Blob token |
    | `GEMINI_API_KEY` | Google AI Studio key |
    | `ALLOWED_ORIGINS` | Your Vercel production origin, e.g. `https://smarthire-ai.vercel.app` |
+   | `ADMIN_EMAILS` | Optional comma-separated emails granted `/admin` access |
 
    The frontend calls `/api/v1` on the same Vercel domain. Do not set the database URL or any secret under a `NEXT_PUBLIC_` variable.
 
@@ -52,7 +53,7 @@ The app uses its own JWT authentication. The Supabase service-role key is not re
 
 ## 4. Configure GitHub Actions deployment
 
-The workflow runs migrations first and then deploys the full project through the Vercel CLI. Add these repository or `production` environment secrets:
+The workflow runs migrations first, automatically prunes older Vercel Container Registry images (keeping the 10 newest images each in `backend` and `daemon.celery` to stay under Vercel's 50-image repository cap), and then deploys the full project through the Vercel CLI. Add these repository or `production` environment secrets:
 
 | Secret | Purpose |
 |---|---|
@@ -68,12 +69,12 @@ If Vercel Git integration is also configured to build every push, disable one of
 
 Run the deployment workflow manually or push the configured branch. It applies `alembic upgrade head` before deploying. Then verify:
 
-- `https://<your-domain>/api/health` reports the database and Redis as connected.
+- `https://<your-domain>/api/health` reports `database` as `connected` and `redis` as `connected` (note: if managed Redis hits quota limits, the API degrades gracefully using its in-memory `BackgroundTasks` runner and TTL cache fallback).
 - `https://<your-domain>/api/docs` loads FastAPI Swagger docs.
-- The frontend loads from the same domain and can register, log in, upload a resume, and poll the Celery task status.
+- The frontend loads from the same domain and can register, log in, upload a PDF or DOCX resume, and poll the background task status.
 - Vercel Logs show the Celery daemon running and consuming tasks.
 
-The former Neon source was checked and contained no application tables or records, so there was no user data to copy. The Supabase schema is initialized through Alembic migration `005_index_foreign_keys`. Keep the local `.env` on local PostgreSQL; set the production Supabase Session Pooler URL as `DATABASE_URL` in Vercel and GitHub Actions before deploying. Configure managed Redis and the private Vercel Blob store before enabling production traffic. ChromaDB-only vectors are regenerated from resume/job text when first requested.
+The former Neon source was checked and contained no application tables or records, so there was no user data to copy. The Supabase schema is kept current through Alembic migration `008_add_applications_tracker` (`users.role`, RLS policies, FK indexes, and `applications`). Keep the local `.env` on local PostgreSQL; set the production Supabase Session Pooler URL as `DATABASE_URL` in Vercel and GitHub Actions before deploying. Configure managed Redis and the private Vercel Blob store before enabling production traffic. Vector embeddings in `vector_embeddings` are regenerated from resume/job text when first requested.
 
 ## Troubleshooting
 

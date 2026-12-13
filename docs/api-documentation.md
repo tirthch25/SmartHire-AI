@@ -158,18 +158,22 @@ Get current user profile.
 }
 ```
 
+#### `PUT /auth/me`
+🔒 **Auth Required**  
+Update current user profile (`full_name`) or change password (`current_password`, `new_password`).
+
 ---
 
 ### `/resume` — Resume Management
 
 #### `POST /resume/upload`
 🔒 **Auth Required** | Rate: 5/min  
-Upload a PDF resume. Triggers background processing via Celery.
+Upload a **PDF or DOCX** resume. Dispatches background processing via Celery or FastAPI `BackgroundTasks` fallback (`task_runner.py`).
 
 **Request:** `multipart/form-data`
 | Field | Type | Description |
 |-------|------|-------------|
-| `file` | `File` | PDF file (max 10 MB) |
+| `file` | `File` | PDF or DOCX file (max 10 MB) |
 
 **Response `202`:**
 ```json
@@ -261,15 +265,39 @@ Delete a resume and its private Blob file.
 
 #### `GET /resume/{resume_id}/download`
 🔒 **Auth Required**  
-Get an authenticated API route to download the original PDF.
+Get the authenticated API route for downloading the original PDF or DOCX resume.
 
 **Response `200`:**
 ```json
 {
-  "download_url": "https://s3.amazonaws.com/smarthire-ai/resumes/...",
-  "expires_in": 3600
+  "download_url": "/resume/{resume_id}/file",
+  "expires_in": 0
 }
 ```
+
+#### `GET /resume/{resume_id}/file`
+🔒 **Auth Required**  
+Stream the user's private PDF or DOCX bytes directly after JWT ownership verification.
+
+#### `GET /resume/task/{task_id}/status`
+🔒 **Auth Required**  
+Poll resume ingestion status (`PENDING`, `PROGRESS`, `SUCCESS`, `FAILURE`).
+
+#### `POST /resume/{resume_id}/tailor`
+🔒 **Auth Required**  
+Generate AI summary rewrite, experience bullet rewrites, and keyword highlights tailored to a target job (`{ "job_id": "..." }`).
+
+#### `POST /resume/{resume_id}/tailor/preview-score`
+🔒 **Auth Required**  
+Live-simulate the updated ATS score as individual AI rewrites are toggled on or off.
+
+#### `POST /resume/{resume_id}/tailor/export`
+🔒 **Auth Required**  
+Render and stream a tailored ATS-ready **PDF** (`application/pdf`).
+
+#### `POST /resume/{resume_id}/tailor/export-docx`
+🔒 **Auth Required**  
+Render and stream a tailored editable **Microsoft Word (.docx)** resume.
 
 ---
 
@@ -357,15 +385,19 @@ List all ATS analyses for the current user (paginated).
 
 #### `GET /ats/export/{analysis_id}`
 🔒 **Auth Required**  
-Export ATS analysis as a PDF report. Triggers PDF generation if not already done.
+Export ATS analysis as a PDF report. Returns the authenticated file route (`/ats/export/{analysis_id}/file`).
 
 **Response `200`:**
 ```json
 {
-  "download_url": "https://s3.amazonaws.com/smarthire-ai/reports/...",
-  "expires_in": 3600
+  "download_url": "/ats/export/{analysis_id}/file",
+  "expires_in": 0
 }
 ```
+
+#### `GET /ats/export/{analysis_id}/file`
+🔒 **Auth Required**  
+Stream the private ATS analysis PDF report after JWT ownership verification.
 
 ---
 
@@ -397,6 +429,18 @@ Create and save a job description.
 ```
 
 ---
+
+#### `POST /job/quick-role`
+🔒 **Auth Required**  
+Create a saved benchmark job description directly from a role title (`{ "title": "Platform Backend Engineer", "company": "..." }`).
+
+#### `POST /job/import-url`
+🔒 **Auth Required**  
+Fetch and parse a public job posting URL into a saved job record (with SSRF protection blocking loopback/private network targets).
+
+#### `GET /job/suggestions`
+🔒 **Auth Required**  
+Infer target job roles from the user's parsed resume (`headline` + `suggestions[]` ready for one-click matching).
 
 #### `GET /job/list`
 🔒 **Auth Required**  
@@ -533,6 +577,10 @@ Get generated interview questions.
 
 ---
 
+#### `POST /interview/{session_id}/questions/{question_id}/evaluate`
+🔒 **Auth Required**  
+Evaluate a user's practice answer (`{ "answer": "..." }`) with a 0–10 score, structured feedback, and follow-up questions.
+
 #### `GET /interview/list`
 🔒 **Auth Required**  
 List all interview sessions for the current user.
@@ -568,6 +616,10 @@ Generate a personalized cover letter. Dispatches Celery task.
 ```
 
 ---
+
+#### `POST /cover-letter/stream`
+🔒 **Auth Required**  
+Stream personalized cover letter tokens in real time over **Server-Sent Events** (`text/event-stream`) and persist the final letter to PostgreSQL.
 
 #### `GET /cover-letter/status/{task_id}`
 🔒 **Auth Required**  
@@ -616,19 +668,27 @@ List all cover letters for the current user.
 
 #### `GET /cover-letter/{letter_id}/export`
 🔒 **Auth Required**  
-Export cover letter as PDF (authenticated private download).
+Export cover letter as PDF. Returns the authenticated file route (`/cover-letter/{letter_id}/file`).
 
 **Response `200`:**
 ```json
 {
-  "download_url": "https://s3.amazonaws.com/smarthire-ai/cover-letters/...",
-  "expires_in": 3600
+  "download_url": "/cover-letter/{letter_id}/file",
+  "expires_in": 0
 }
 ```
+
+#### `GET /cover-letter/{letter_id}/file`
+🔒 **Auth Required**  
+Stream the user's private cover letter PDF after JWT ownership verification.
 
 ---
 
 ### `/dashboard` — Analytics & Dashboard
+
+#### `GET /dashboard/overview`
+🔒 **Auth Required** | Redis/in-memory cached  
+Single-request endpoint returning combined summary stats, trend analytics, and recent activity feed for fast initial page hydration.
 
 #### `GET /dashboard/stats`
 🔒 **Auth Required** | Redis-cached (5 min)  
@@ -702,3 +762,32 @@ Get recent user activity feed.
   ]
 }
 ```
+
+---
+
+### `/tracker` — Application Pipeline Tracker
+
+| Method | Endpoint | Auth | Description |
+|---|---|---|---|
+| `GET` | `/tracker/list` | 🔒 User | List tracked applications + per-stage counts (`saved`, `applied`, `screening`, `interview`, `offer`, `rejected`; optional `?stage=` filter) |
+| `POST` | `/tracker/create` | 🔒 User | Pin or upsert a job role into the Kanban pipeline (`role_title`, `company`, `stage`, `job_id`, `resume_id`, `ats_score`, `job_url`, `notes`) |
+| `PATCH` | `/tracker/{app_id}` | 🔒 User | Move stage or update notes, `ats_score`, `applied_at`, or `next_follow_up` |
+| `DELETE` | `/tracker/{app_id}` | 🔒 User | Remove an application card |
+
+---
+
+### `/admin` — Admin Portal (RBAC)
+
+Restricted to users with `role = "admin"` or emails listed in `ADMIN_EMAILS`.
+
+| Method | Endpoint | Auth | Description |
+|---|---|---|---|
+| `GET` | `/admin/overview` | 🔒 Admin | Platform-wide totals, daily trends (`?days=30`), pipeline status counts, and ATS averages |
+| `GET` | `/admin/users` | 🔒 Admin | Paginated user directory with per-user resume/job/analysis usage counts |
+| `PATCH` | `/admin/users/{user_id}` | 🔒 Admin | Update a user's `role` (`"user" \| "admin"`) or `is_active` status |
+
+---
+
+### Health Check
+
+- **`GET /health`**, **`GET /api/health`**: Public service check reporting `status` (`"healthy"` or `"degraded"`), app `version`, `environment`, and `services` (`database`, `redis`).

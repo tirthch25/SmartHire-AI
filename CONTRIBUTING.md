@@ -35,7 +35,7 @@ Thank you for your interest in contributing! This document covers the developmen
 - **Docstrings**: Required on all modules, classes, and public methods
 - **Route ordering**: In FastAPI routers (`backend/app/api/v1/*.py`), register static paths (e.g. `/list`, `/suggestions`, `/quick-role`, `/overview`) **before** wildcard `/{id}` routes so UUID path parsing does not intercept static routes
 - **Tests**: Required for all new API endpoints (see `tests/backend/` and CI smoke tests in `backend/tests/`)
-- **Async & Cache**: Use `async/await` in FastAPI routes (wrap blocking Gemini SDK calls in `asyncio.to_thread`), invalidate user caches via `analytics_service.invalidate_user_cache()` on mutations, and use sync DB sessions inside Celery tasks
+- **Async & Cache**: Use `async/await` in FastAPI routes (wrap blocking Gemini SDK calls in `asyncio.to_thread` with explicit request timeouts), invalidate user caches via `analytics_service.invalidate_user_cache()` on mutations, and dispatch long-running work through `dispatch_background_task` in `backend/app/core/task_runner.py` (which routes to Celery when Redis is healthy and automatically falls back to FastAPI `BackgroundTasks` with shared sync runners in `backend/app/workers/tasks.py`)
 
 ```python
 # Good
@@ -122,11 +122,17 @@ pytest tests/ -v
 
 ## Adding a New AI Service
 
-1. Create `backend/app/services/my_service.py` following the existing pattern
-2. Add a corresponding Celery task in `backend/app/workers/tasks.py` (or use `asyncio.to_thread` for interactive Gemini calls)
+1. Create `backend/app/services/my_service.py` following the existing pattern (include bounded `request_options={"timeout": ...}` and deterministic fallbacks on external LLM errors)
+2. Add a shared sync runner (`run_*`) and Celery wrapper in `backend/app/workers/tasks.py`, dispatched via `dispatch_background_task` in `backend/app/core/task_runner.py` (or `asyncio.to_thread` for interactive Gemini calls)
 3. Add the API endpoint in the appropriate router under `backend/app/api/v1/` (static paths before wildcard `/{id}` routes; call `analytics_service.invalidate_user_cache()` on mutations)
 4. Add tests in `tests/backend/test_<feature>.py` (and `backend/tests/test_api.py` if testing auth/schema behavior)
 5. Add or update the frontend page/component using `src/lib/polling.ts` + `TaskProgressCard` if async
+
+---
+
+## Releases & Versioning
+
+Releases follow semantic tags (`v1.0.0`, `v2.0.0`, `v2.1.0`, `v2.2.0`, …). Pushing a `v*` tag triggers [`.github/workflows/release.yml`](.github/workflows/release.yml) to publish a GitHub Release automatically. Update the **Version History** table in [README.md](README.md) when cutting a release.
 
 ---
 

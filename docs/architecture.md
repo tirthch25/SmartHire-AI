@@ -18,14 +18,15 @@ SmartHire AI is a multi-tier web application with clearly separated concerns:
 
 | Tier | Technology | Deployment |
 |------|-----------|-----------|
-| **Frontend** | Next.js 14 (App Router) + TypeScript + TailwindCSS | Vercel |
+| **Frontend** | Next.js 16 (App Router) + React 19 + TypeScript + TailwindCSS | Vercel |
+| **Browser Companion** | Chrome Extension (Manifest V3 — [`extension/`](../extension/README.md)) | Chrome |
 | **Backend API** | FastAPI (Python 3.11) | Vercel |
-| **Task Workers** | Celery 5.4 | Vercel (background worker) |
+| **Task Workers** | Celery 5.4 + FastAPI `BackgroundTasks` fallback (`task_runner.py`) | Vercel (daemon + API) |
 | **Primary Database** | PostgreSQL | Supabase |
-| **Cache + Broker** | Redis 7 | Redis Cloud / Upstash |
-| **Vector Database** | pgvector | Vercel (separate service) |
-| **File Storage** | Private Vercel Blob | Vercel |
-| **AI Models** | Gemini 2.0 Flash + SentenceTransformers (all-MiniLM-L6-v2) | API / Embedded |
+| **Cache + Broker** | Redis 7 + in-memory TTL cache fallback (`redis_client.py`) | Upstash Redis / Redis 7 |
+| **Vector Database** | `pgvector` (`vector_embeddings` table, HNSW cosine index) | Supabase PostgreSQL |
+| **File Storage** | Private Vercel Blob (`PDF` & `DOCX` resumes, reports) | Vercel |
+| **AI Models** | Gemini 2.5 Flash + SentenceTransformers (`all-MiniLM-L6-v2`) | Google AI / Embedded |
 
 ---
 
@@ -34,7 +35,8 @@ SmartHire AI is a multi-tier web application with clearly separated concerns:
 ```mermaid
 graph TB
     subgraph Client["Client Layer"]
-        Browser["Browser\n(Next.js 14 App)"]
+        Browser["Browser\n(Next.js 16 App)"]
+        Ext["Chrome Extension\n(Manifest V3)"]
     end
 
     subgraph CDN["CDN / Edge"]
@@ -48,23 +50,24 @@ graph TB
     end
 
     subgraph Workers["Worker Layer (Vercel)"]
-        CeleryWorker["Celery Worker\n(async tasks)"]
+        CeleryWorker["Celery Worker\n(or BackgroundTasks fallback)"]
         CeleryFlower["Flower Monitor\n:5555"]
     end
 
     subgraph DataLayer["Data Layer"]
         Postgres["PostgreSQL\n(Supabase)\nPrimary DB"]
         Redis["Redis\nCache + Broker"]
-        Supabase pgvector["Supabase pgvector\nVector Store"]
+        SupabasePgvector["Supabase pgvector\nVector Store"]
         S3["Private Vercel Blob\nFile Storage"]
     end
 
     subgraph AILayer["AI Layer"]
-        Gemini["Google Gemini\n2.0 Flash API"]
+        Gemini["Google Gemini\n2.5 Flash API"]
         SentenceTransformers["SentenceTransformers\nall-MiniLM-L6-v2\n(local embedding)"]
     end
 
     Browser --> Vercel
+    Ext --> Vercel
     Vercel --> FastAPI
     FastAPI --> RateLimiter
     FastAPI --> JWTMiddleware
@@ -76,11 +79,11 @@ graph TB
     CeleryWorker --> Redis
     CeleryWorker --> Postgres
     CeleryWorker --> S3
-    CeleryWorker --> Supabase pgvector
+    CeleryWorker --> SupabasePgvector
     CeleryWorker --> Gemini
     CeleryWorker --> SentenceTransformers
 
-    FastAPI -.->|query vectors| Supabase pgvector
+    FastAPI -.->|query vectors| SupabasePgvector
     CeleryFlower -.->|monitor| CeleryWorker
 ```
 
@@ -101,11 +104,11 @@ sequenceDiagram
     participant CH as Supabase pgvector
     participant DB as PostgreSQL
 
-    U->>N: Select PDF file + job description
+    U->>N: Select PDF or DOCX file + job description
     N->>F: POST /resume/upload (multipart)
     F->>F: Validate JWT token
-    F->>F: Validate file (size ≤10MB, type=PDF)
-    F->>S3: Upload raw PDF → /resumes/{user_id}/{uuid}.pdf
+    F->>F: Validate file (size ≤10MB, PDF or DOCX)
+    F->>S3: Upload raw file → /resumes/{user_id}/{uuid}.{ext}
     S3-->>F: blob pathname returned
     F->>DB: INSERT resume (status='pending', s3_key)
     F->>C: dispatch process_resume_upload.delay(resume_id)
@@ -161,6 +164,7 @@ erDiagram
         varchar full_name
         varchar hashed_password
         boolean is_active
+        varchar role
         timestamptz created_at
         timestamptz updated_at
     }
@@ -229,11 +233,29 @@ erDiagram
         timestamptz created_at
     }
 
+    APPLICATIONS {
+        uuid id PK
+        uuid user_id FK
+        uuid job_id FK
+        uuid resume_id FK
+        varchar role_title
+        varchar company
+        varchar stage
+        float ats_score
+        varchar job_url
+        text notes
+        timestamptz applied_at
+        timestamptz next_follow_up
+        timestamptz created_at
+        timestamptz updated_at
+    }
+
     USERS ||--o{ RESUMES : "owns"
     USERS ||--o{ JOBS : "creates"
     USERS ||--o{ ATS_ANALYSES : "has"
     USERS ||--o{ COVER_LETTERS : "generates"
     USERS ||--o{ INTERVIEW_SESSIONS : "conducts"
+    USERS ||--o{ APPLICATIONS : "tracks"
     RESUMES ||--o{ ATS_ANALYSES : "analyzed by"
     JOBS ||--o{ ATS_ANALYSES : "matched in"
     RESUMES ||--o{ COVER_LETTERS : "used in"
@@ -294,9 +316,10 @@ graph LR
 ### FastAPI Backend
 - **Auth module**: JWT issuance, validation, refresh, bcrypt hashing
 - **Route handlers**: Input validation (Pydantic v2), auth guard, response shaping
-- **Rate limiter**: SlowAPI with Redis storage — 60 req/min per user
-- **Orchestration**: Dispatch Celery tasks, return task_id for polling
-- **Cache layer**: Redis-backed response caching for analytics (5-min TTL)
+- **Rate limiter**: SlowAPI with Redis storage + automatic in-memory fallback (`SafeSlowAPIMiddleware`) — 60 req/min per user
+- **Orchestration**: `dispatch_background_task` (`task_runner.py`) routes to Celery/Redis when healthy and falls back seamlessly to FastAPI `BackgroundTasks` + in-memory status store (`_LOCAL_TASKS`) if Redis is unavailable or rate-limited
+- **Cache layer**: Redis-backed response caching (5-min TTL) with bounded in-memory TTL fallback (`_MEM_CACHE`) and single-call `/dashboard/overview` aggregation
+- **v2 Interactive AI Services**: On-demand AI Resume Tailor (`/resume/{id}/tailor`, live `/preview-score`, PDF/DOCX export), SSRF-safe Job URL Importer (`/job/import-url`), Interview Answer Evaluator (`/evaluate`), Live SSE Cover Letter streaming (`/cover-letter/stream`), Kanban Tracker (`/tracker/*`), and Role-Gated Admin Portal (`/admin/*`)
 
 ### Celery Workers
 - **Isolation**: All AI-heavy, long-running work runs outside the request cycle
@@ -357,10 +380,12 @@ graph TD
 - Passwords hashed with `bcrypt` (12 rounds)
 - JWT signed with `HS256`, access token TTL = 15 minutes
 - Refresh tokens stored in Redis (invalidated on logout)
-- File validation: MIME type must be `application/pdf`, max 10 MB
+- File validation: PDF (`application/pdf`) and DOCX (`application/vnd.openxmlformats-officedocument.wordprocessingml.document`), max 10 MB
+- SSRF guard in `job_url_importer.py` blocks private, loopback, and link-local IP ranges before fetching public job pages
+- Admin RBAC via `require_admin` (`users.role = 'admin'` or email in `ADMIN_EMAILS`)
 - All inputs validated by Pydantic v2 before hitting business logic
 - CORS restricted to `ALLOWED_ORIGINS` env var
-- Private Blob files are streamed through authenticated, ownership-checked API routes
+- Private Blob files are streamed through authenticated, ownership-checked API routes (`/resume/{id}/file`, `/ats/export/{id}/file`, `/cover-letter/{id}/file`)
 
 ---
 
@@ -368,11 +393,11 @@ graph TD
 
 ```mermaid
 graph TD
-    PDF["PDF File\n(uploaded by user)"] --> S3Up["Upload to Vercel Blob"]
-    S3Up --> CeleryQ["Celery Queue\n(Redis broker)"]
+    PDF["PDF or DOCX File\n(uploaded by user)"] --> S3Up["Upload to Vercel Blob"]
+    S3Up --> CeleryQ["Celery Queue / BackgroundTasks\n(task_runner.py)"]
 
-    CeleryQ --> Extract["Text Extraction\npdfplumber"]
-    Extract --> GeminiParse["Gemini 2.0 Flash\nStructured Entity Extraction"]
+    CeleryQ --> Extract["Text Extraction\npdfplumber / python-docx"]
+    Extract --> GeminiParse["Gemini 2.5 Flash\nStructured Entity Extraction"]
     GeminiParse --> ParsedData["Parsed Resume\n{name, email, phone,\nskills[], education[],\nexperience[], projects[],\ncertifications[]}"]
 
     ParsedData --> Embed["SentenceTransformers\nall-MiniLM-L6-v2\n→ 384-dim vector"]

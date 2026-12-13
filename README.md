@@ -9,6 +9,9 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/tirthch25/SmartHire-AI/releases">
+    <img src="https://img.shields.io/github/v/release/tirthch25/SmartHire-AI?color=6366F1&style=flat" alt="Latest Release"/>
+  </a>
   <a href="https://github.com/tirthch25/SmartHire-AI/actions/workflows/ci.yml">
     <img src="https://github.com/tirthch25/SmartHire-AI/actions/workflows/ci.yml/badge.svg" alt="CI Status"/>
   </a>
@@ -41,6 +44,7 @@
 
 - [🌟 Why SmartHire AI?](#-why-smarthire-ai)
 - [✨ Features](#-features)
+- [🆕 Version History](#-version-history)
 - [🏗️ Architecture](#-architecture)
 - [⚙️ ATS Score Engine](#-ats-score-engine)
 - [🛠️ Tech Stack](#-tech-stack)
@@ -95,7 +99,7 @@ Instantly see which skills are missing for a target role, ranked by importance, 
 Generates 4 categories × 3 difficulty levels of interview questions tailored to your resume + job description, and evaluates your practice answers (`/evaluate`) with a 0–10 score, feedback, and follow-up questions.
 
 ### ✉️ Live SSE Cover Letter & Application Tracker
-Streams customized cover letters token-by-token over Server-Sent Events (`POST /cover-letter/stream`), exports PDFs, and tracks applications across a drag-and-drop **Kanban pipeline** (`Wish List → Applied → Interview → Offer → Rejected`) at `/tracker`.
+Streams customized cover letters token-by-token over Server-Sent Events (`POST /cover-letter/stream`), exports PDFs, and tracks applications across a drag-and-drop **Kanban pipeline** (`Saved → Applied → Screening → Interview → Offer → Rejected`) at `/tracker`.
 
 </td>
 </tr>
@@ -114,6 +118,19 @@ Single-request `/dashboard/overview` endpoint backed by scalar-subquery SQL and 
 </td>
 </tr>
 </table>
+
+---
+
+## 🆕 Version History
+
+All tagged releases are published automatically on [GitHub Releases](https://github.com/tirthch25/SmartHire-AI/releases) via [`.github/workflows/release.yml`](.github/workflows/release.yml).
+
+| Release | Theme | Key Capabilities Shipped |
+|---|---|---|
+| **[`v2.2.0`](https://github.com/tirthch25/SmartHire-AI/releases/tag/v2.2.0)** (+ hardening `c583108`) | **Multi-Format, Live Streaming & Browser Companion** | **DOCX** resume upload (`pdfplumber` + `python-docx`) & editable tailored DOCX export; live SSE cover-letter token streaming (`/cover-letter/stream`); Manifest V3 **Chrome Extension** ([`extension/`](extension/README.md)); post-release production hardening for Redis-quota `BackgroundTasks` fallback (`task_runner.py`), in-memory TTL cache fallback (`redis_client.py`), bounded Gemini extraction timeouts with deterministic fallbacks, and automatic Vercel Container Registry pruning |
+| **[`v2.1.0`](https://github.com/tirthch25/SmartHire-AI/releases/tag/v2.1.0)** | **Interview Coach & Pipeline Tracker** | Interactive **Interview Answer Evaluation Coach** (`POST /interview/{session_id}/questions/{question_id}/evaluate`) with 0–10 scoring & follow-ups; Kanban **Application Tracker** (`/tracker`, `/api/v1/tracker/*`) across `saved → applied → screening → interview → offer → rejected` backed by Alembic migration `008_add_applications_tracker` |
+| **[`v2.0.0`](https://github.com/tirthch25/SmartHire-AI/releases/tag/v2.0.0)** | **AI Resume Tailor Copilot & Job URL Importer** | AI Resume Tailor Copilot (`POST /resume/{id}/tailor`), live ATS score preview (`/tailor/preview-score`), ATS-friendly PDF resume export (`/tailor/export`), SSRF-protected public Job URL Importer (`POST /job/import-url`), and tag-triggered GitHub Release automation |
+| **[`v1.0.0`](https://github.com/tirthch25/SmartHire-AI/releases/tag/v1.0.0)** | **Core Platform, Admin RBAC & Latency Polish** | 5-component ATS Resume Analyzer (`Gemini 2.5 Flash` + `SentenceTransformers` + Supabase `pgvector`), resume-driven role discovery (`/job/suggestions`, `/job/quick-role`), semantic matching & skill-gap analyzer, interview Q&A + cover letter PDF exports, single-request `/dashboard/overview`, Admin RBAC portal (`/admin`, `007_add_user_role`), and Redis fallback hardening |
 
 ---
 
