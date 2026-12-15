@@ -95,7 +95,13 @@ async def register(
             detail="An account with this email already exists",
         )
 
-    initial_role = "admin" if body.email.strip().lower() in settings.admin_email_set else "user"
+    email_lower = body.email.strip().lower()
+    if email_lower in settings.developer_email_set:
+        initial_role = "developer"
+    elif email_lower in settings.admin_email_set:
+        initial_role = "admin"
+    else:
+        initial_role = "user"
     user = User(
         email=body.email,
         full_name=body.full_name,

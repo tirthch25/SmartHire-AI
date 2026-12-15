@@ -20,7 +20,11 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
-from app.core.security import get_effective_role, require_admin
+from app.core.security import (
+    get_effective_role,
+    is_user_developer,
+    require_admin,
+)
 from app.models.analysis import ATSAnalysis
 from app.models.cover_letter import CoverLetter
 from app.models.interview_session import InterviewSession
@@ -282,7 +286,7 @@ async def update_admin_user(
     admin: User = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
-    """Allow an admin to promote/demote or activate/deactivate another user."""
+    """Allow the developer to promote/demote admins and manage all accounts; regular admins may only toggle standard users."""
     if body.is_active is None and body.role is None:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -294,12 +298,33 @@ async def update_admin_user(
     if not target:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
 
+    caller_is_developer = is_user_developer(admin)
+    target_effective_role = get_effective_role(target)
+
     if target.id == admin.id:
-        if body.is_active is False or body.role == "user":
+        if body.is_active is False or body.role is not None:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="You cannot deactivate or demote your own admin account",
+                detail="You cannot deactivate or demote your own account",
             )
+
+    if target_effective_role == "developer" and target.id != admin.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Developer account cannot be modified by another admin",
+        )
+
+    if body.role is not None and not caller_is_developer:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only the developer can assign or remove admin privileges",
+        )
+
+    if not caller_is_developer and target_effective_role == "admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only the developer can modify admin accounts",
+        )
 
     if body.is_active is not None:
         target.is_active = body.is_active

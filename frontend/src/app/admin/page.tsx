@@ -10,7 +10,7 @@ import ScoreRing from "@/components/ScoreRing";
 import ProgressBar from "@/components/ProgressBar";
 import Toast from "@/components/Toast";
 import { api, ApiError } from "@/lib/api";
-import { getMe } from "@/lib/auth";
+import { getMe, isPrivilegedRole, UserRole } from "@/lib/auth";
 
 interface AdminOverview {
   period_days: number;
@@ -55,7 +55,7 @@ interface AdminUserRow {
   id: string;
   email: string;
   full_name: string;
-  role: "user" | "admin";
+  role: UserRole;
   is_active: boolean;
   created_at: string;
   resumes_count: number;
@@ -73,6 +73,7 @@ const COMPONENT_META: [string, string, string][] = [
 
 export default function AdminPage() {
   const [currentUserId, setCurrentUserId] = useState<string>("");
+  const [viewerRole, setViewerRole] = useState<UserRole>("user");
   const [days, setDays] = useState(30);
   const [search, setSearch] = useState("");
   const [overview, setOverview] = useState<AdminOverview | null>(null);
@@ -85,7 +86,7 @@ export default function AdminPage() {
 
   const fetchAdminData = useCallback(async (lookbackDays: number, query: string) => {
     const me = await getMe();
-    if (me.role !== "admin") {
+    if (!isPrivilegedRole(me.role)) {
       return { me, forbidden: true as const, overview: null, users: [] as AdminUserRow[], totalUsers: 0 };
     }
     const [ov, usr] = await Promise.all([
@@ -109,6 +110,7 @@ export default function AdminPage() {
       try {
         const res = await fetchAdminData(lookbackDays, query);
         setCurrentUserId(res.me.id);
+        setViewerRole(res.me.role ?? "user");
         setForbidden(res.forbidden);
         if (!res.forbidden) {
           setOverview(res.overview);
@@ -137,6 +139,7 @@ export default function AdminPage() {
       .then((res) => {
         if (!active) return;
         setCurrentUserId(res.me.id);
+        setViewerRole(res.me.role ?? "user");
         setForbidden(res.forbidden);
         if (!res.forbidden) {
           setOverview(res.overview);
@@ -224,9 +227,25 @@ export default function AdminPage() {
         {/* Header */}
         <div className="flex-between" style={{ flexWrap: "wrap", gap: "1rem" }}>
           <div>
-            <h1>Admin Trends & Analytics</h1>
+            <div style={{ display: "flex", alignItems: "center", gap: "0.625rem", flexWrap: "wrap" }}>
+              <h1>Admin Trends & Analytics</h1>
+              {viewerRole === "developer" && (
+                <span
+                  className="badge"
+                  style={{
+                    background: "rgba(99, 102, 241, 0.16)",
+                    color: "var(--accent)",
+                    border: "1px solid rgba(99, 102, 241, 0.35)",
+                  }}
+                >
+                  Developer Control
+                </span>
+              )}
+            </div>
             <p style={{ color: "var(--text-muted)", fontSize: "0.875rem", marginTop: "0.25rem" }}>
-              Platform-wide usage, ATS trends, pipeline health, and user management
+              {viewerRole === "developer"
+                ? "Full developer access: platform analytics, admin role management, and user controls"
+                : "Platform-wide usage, ATS trends, and standard user controls (only the Developer can grant/remove admins)"}
             </p>
           </div>
           <div style={{ display: "flex", gap: "0.5rem" }}>
@@ -375,6 +394,13 @@ export default function AdminPage() {
               <tbody>
                 {users.map((u) => {
                   const isSelf = u.id === currentUserId;
+                  const isDeveloperViewer = viewerRole === "developer";
+                  const targetIsDeveloper = u.role === "developer";
+                  const targetIsAdmin = u.role === "admin";
+                  const canManageRole = isDeveloperViewer && !isSelf && !targetIsDeveloper;
+                  const canToggleActive =
+                    !isSelf && !targetIsDeveloper && (isDeveloperViewer || !targetIsAdmin);
+
                   return (
                     <tr key={u.id} style={{ borderBottom: "1px solid var(--border)" }}>
                       <td style={{ padding: "0.75rem 0.5rem" }}>
@@ -382,7 +408,20 @@ export default function AdminPage() {
                         <div style={{ color: "var(--text-muted)", fontSize: "0.75rem" }}>{u.email}</div>
                       </td>
                       <td style={{ padding: "0.75rem 0.5rem" }}>
-                        <span className={`badge ${u.role === "admin" ? "badge-success" : ""}`}>{u.role}</span>
+                        <span
+                          className={`badge ${targetIsAdmin ? "badge-success" : ""}`}
+                          style={
+                            targetIsDeveloper
+                              ? {
+                                  background: "rgba(99, 102, 241, 0.18)",
+                                  color: "var(--accent)",
+                                  border: "1px solid rgba(99, 102, 241, 0.4)",
+                                }
+                              : undefined
+                          }
+                        >
+                          {u.role}
+                        </span>
                       </td>
                       <td style={{ padding: "0.75rem 0.5rem" }}>
                         <span className={`badge ${u.is_active ? "badge-success" : "badge-danger"}`}>
@@ -393,19 +432,28 @@ export default function AdminPage() {
                         {u.resumes_count}r · {u.jobs_count}j · {u.analyses_count}a
                       </td>
                       <td style={{ padding: "0.75rem 0.5rem", textAlign: "right" }}>
-                        <div style={{ display: "inline-flex", gap: "0.5rem" }}>
+                        <div style={{ display: "inline-flex", gap: "0.5rem", justifyContent: "flex-end" }}>
+                          {canManageRole && (
+                            <button
+                              className="btn btn-secondary btn-sm"
+                              disabled={updatingId === u.id}
+                              onClick={() =>
+                                toggleUserField(u, { role: targetIsAdmin ? "user" : "admin" })
+                              }
+                            >
+                              {targetIsAdmin ? "Remove Admin" : "Make Admin"}
+                            </button>
+                          )}
                           <button
                             className="btn btn-secondary btn-sm"
-                            disabled={isSelf || updatingId === u.id}
-                            onClick={() =>
-                              toggleUserField(u, { role: u.role === "admin" ? "user" : "admin" })
+                            disabled={!canToggleActive || updatingId === u.id}
+                            title={
+                              targetIsDeveloper
+                                ? "Developer account is protected"
+                                : !canToggleActive && targetIsAdmin
+                                  ? "Only the Developer can modify admin accounts"
+                                  : undefined
                             }
-                          >
-                            {u.role === "admin" ? "Demote" : "Make Admin"}
-                          </button>
-                          <button
-                            className="btn btn-secondary btn-sm"
-                            disabled={isSelf || updatingId === u.id}
                             onClick={() => toggleUserField(u, { is_active: !u.is_active })}
                           >
                             {u.is_active ? "Disable" : "Enable"}

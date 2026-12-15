@@ -4,7 +4,7 @@
  */
 import { useState, FormEvent } from "react";
 import { useRouter } from "next/navigation";
-import { login, register } from "@/lib/auth";
+import { isPrivilegedRole, login, register } from "@/lib/auth";
 import { ApiError } from "@/lib/api";
 import Toast from "@/components/Toast";
 
@@ -27,8 +27,8 @@ export default function LoginPage() {
     setLoading(true);
     try {
       if (mode === "login") {
-        await login({ email: form.email, password: form.password });
-        router.push("/dashboard");
+        const user = await login({ email: form.email, password: form.password });
+        router.push(isPrivilegedRole(user.role) ? "/admin" : "/dashboard");
       } else {
         await register({ email: form.email, password: form.password, full_name: form.full_name });
         setToast({ msg: "Account created! Please sign in.", type: "success" });

@@ -74,7 +74,7 @@ Run the deployment workflow manually or push the configured branch. It applies `
 - The frontend loads from the same domain and can register, log in, upload a PDF or DOCX resume, and poll the background task status.
 - Vercel Logs show the Celery daemon running and consuming tasks.
 
-The former Neon source was checked and contained no application tables or records, so there was no user data to copy. The Supabase schema is kept current through Alembic migration `008_add_applications_tracker` (`users.role`, RLS policies, FK indexes, and `applications`). Keep the local `.env` on local PostgreSQL; set the production Supabase Session Pooler URL as `DATABASE_URL` in Vercel and GitHub Actions before deploying. Configure managed Redis and the private Vercel Blob store before enabling production traffic. Vector embeddings in `vector_embeddings` are regenerated from resume/job text when first requested.
+The former Neon source was checked and contained no application tables or records, so there was no user data to copy. The Supabase schema is kept current through Alembic migration `009_add_developer_role` (`developer > admin > user` RBAC, RLS policies, FK indexes, and `applications`). Keep the local `.env` on local PostgreSQL; set the production Supabase Session Pooler URL as `DATABASE_URL` in Vercel and GitHub Actions before deploying. Configure managed Redis and the private Vercel Blob store before enabling production traffic. Vector embeddings in `vector_embeddings` are regenerated from resume/job text when first requested.
 
 ## Troubleshooting
 

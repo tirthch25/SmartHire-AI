@@ -36,6 +36,8 @@ class Settings(BaseSettings):
     ALLOWED_ORIGINS: List[str] = ["http://localhost:3000"]
     # Comma-separated emails or JSON list of users granted admin access automatically.
     ADMIN_EMAILS: str = ""
+    # Comma-separated emails or JSON list of developer/super-admin owners with full admin control.
+    DEVELOPER_EMAILS: str = "tirthchankeshwara@gmail.com"
 
     @field_validator("ALLOWED_ORIGINS", mode="before")
     @classmethod
@@ -44,10 +46,9 @@ class Settings(BaseSettings):
             return [origin.strip() for origin in v.split(",")]
         return v
 
-    @property
-    def admin_email_set(self) -> set[str]:
-        """Normalized lowercase set of allowlisted admin email addresses."""
-        raw = (self.ADMIN_EMAILS or "").strip()
+    @staticmethod
+    def _parse_email_list(raw_value: str) -> set[str]:
+        raw = (raw_value or "").strip()
         if not raw:
             return set()
         if raw.startswith("["):
@@ -58,6 +59,16 @@ class Settings(BaseSettings):
             except Exception:  # noqa: BLE001
                 pass
         return {part.strip().lower() for part in raw.split(",") if part.strip()}
+
+    @property
+    def admin_email_set(self) -> set[str]:
+        """Normalized lowercase set of allowlisted admin email addresses."""
+        return self._parse_email_list(self.ADMIN_EMAILS)
+
+    @property
+    def developer_email_set(self) -> set[str]:
+        """Normalized lowercase set of developer/super-admin owner email addresses."""
+        return self._parse_email_list(self.DEVELOPER_EMAILS)
 
     # ── Database ──────────────────────────────────────────────
     DATABASE_URL: str = Field(

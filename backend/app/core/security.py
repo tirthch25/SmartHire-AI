@@ -154,16 +154,26 @@ async def get_current_user_id(
     return payload["sub"]
 
 
+def is_user_developer(user) -> bool:
+    """Return True if the user is a developer/super-admin owner with full admin control."""
+    if getattr(user, "role", "user") == "developer":
+        return True
+    email = (getattr(user, "email", "") or "").strip().lower()
+    return bool(email and email in settings.developer_email_set)
+
+
 def is_user_admin(user) -> bool:
-    """Return True if the user has the admin role or matches ADMIN_EMAILS."""
-    if getattr(user, "role", "user") == "admin":
+    """Return True if the user holds developer/admin privileges or matches ADMIN_EMAILS."""
+    if is_user_developer(user) or getattr(user, "role", "user") == "admin":
         return True
     email = (getattr(user, "email", "") or "").strip().lower()
     return bool(email and email in settings.admin_email_set)
 
 
 def get_effective_role(user) -> str:
-    """Resolve effective role ('admin' or 'user') including ADMIN_EMAILS allowlist."""
+    """Resolve effective role ('developer', 'admin', or 'user') including email allowlists."""
+    if is_user_developer(user):
+        return "developer"
     return "admin" if is_user_admin(user) else "user"
 
 

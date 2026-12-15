@@ -6,7 +6,7 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
-import { getMe, logout } from "@/lib/auth";
+import { getMe, isPrivilegedRole, logout, UserRole } from "@/lib/auth";
 
 const NAV_ITEMS = [
   { href: "/dashboard",     label: "Dashboard",        icon: "⊞" },
@@ -21,24 +21,31 @@ const NAV_ITEMS = [
 export default function Sidebar() {
   const pathname = usePathname();
   const router = useRouter();
-  const [isAdmin, setIsAdmin] = useState(false);
+  const [userRole, setUserRole] = useState<UserRole>("user");
 
   useEffect(() => {
     let active = true;
     getMe()
       .then((u) => {
-        if (active) setIsAdmin(u.role === "admin");
+        if (active) setUserRole(u.role ?? "user");
       })
       .catch(() => {
-        if (active) setIsAdmin(false);
+        if (active) setUserRole("user");
       });
     return () => {
       active = false;
     };
   }, []);
 
-  const navItems = isAdmin
-    ? [...NAV_ITEMS, { href: "/admin", label: "Admin Trends", icon: "🛡️" }]
+  const navItems = isPrivilegedRole(userRole)
+    ? [
+        ...NAV_ITEMS,
+        {
+          href: "/admin",
+          label: userRole === "developer" ? "Developer Admin" : "Admin Trends",
+          icon: "🛡️",
+        },
+      ]
     : NAV_ITEMS;
 
   async function handleLogout() {

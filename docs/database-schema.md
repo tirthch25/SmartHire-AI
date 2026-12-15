@@ -33,7 +33,7 @@ CREATE TABLE users (
 COMMENT ON TABLE  users                    IS 'Registered user accounts';
 COMMENT ON COLUMN users.hashed_password    IS 'bcrypt hash, 12 rounds';
 COMMENT ON COLUMN users.is_active          IS 'Soft-delete / account suspension flag';
-COMMENT ON COLUMN users.role               IS 'Access role: user | admin (added in migration 007)';
+COMMENT ON COLUMN users.role               IS 'Access role: user | admin | developer (migrations 007 & 009)';
 
 -- ============================================================
 -- TABLE: resumes
@@ -347,6 +347,7 @@ Database migrations are managed with **Alembic** (`001_initial` → `008_add_app
 - `005_index_foreign_keys` & `006_sync_orm_schema` — Foreign-key indexes and ORM schema alignment
 - `007_add_user_role` — `users.role` column (`user | admin`)
 - `008_add_applications_tracker` — `applications` Kanban pipeline table + RLS
+- `009_add_developer_role` — `users.role` expanded (`user | admin | developer`) + developer owner assignment
 
 ```bash
 # Generate a new migration

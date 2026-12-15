@@ -50,7 +50,7 @@ class User(Base):
         default="user",
         server_default="user",
         nullable=False,
-        comment="Access role: user | admin",
+        comment="Access role: user | admin | developer",
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),

@@ -10,13 +10,19 @@ const USER_CACHE_KEY = "user";
 const USER_CACHE_TTL_MS = 5 * 60 * 1000;
 let inflightMeRequest: Promise<User> | null = null;
 
+export type UserRole = "user" | "admin" | "developer";
+
 export interface User {
   id: string;
   email: string;
   full_name: string;
   is_active: boolean;
-  role?: "user" | "admin";
+  role?: UserRole;
   created_at: string;
+}
+
+export function isPrivilegedRole(role?: string): boolean {
+  return role === "admin" || role === "developer";
 }
 
 export interface LoginPayload {

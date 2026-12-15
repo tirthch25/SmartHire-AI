@@ -295,7 +295,7 @@ SmartHire-AI/
 │   │   │   ├── pdf_export_service.py
 │   │   │   └── analytics_service.py
 │   │   └── workers/              # Celery app + 5 async tasks
-│   ├── alembic/                  # DB migrations (001–008)
+│   ├── alembic/                  # DB migrations (001–009)
 │   ├── tests/                    # CI smoke & config tests (`test_api.py`, `test_config.py`)
 │   ├── Dockerfile
 │   ├── Dockerfile.vercel
@@ -580,6 +580,7 @@ Create a Supabase project, use its Session Pooler connection URL as `DATABASE_UR
 | `SECRET_KEY` | Vercel Env Vars | Backend JWT signing (min 32 characters) |
 | `REDIS_URL`, `CELERY_BROKER_URL`, `CELERY_RESULT_BACKEND` | Vercel Env Vars | Managed Redis (e.g. Upstash TLS on DB `0` with `ssl_cert_reqs=CERT_REQUIRED`) |
 | `ADMIN_EMAILS` | Vercel Env Vars | Optional comma-separated emails granted admin access |
+| `DEVELOPER_EMAILS` | Vercel Env Vars | Developer/owner allowlist with exclusive admin grant/remove control (defaults to `tirthchankeshwara@gmail.com`) |
 
 ### 🏷️ Releases & Versioning
 
